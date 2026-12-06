@@ -35,7 +35,8 @@ def _width() -> int:
 class Renderer:
     """Feed text with feed(); call finish() at the end. Both return ANSI text to print."""
 
-    def __init__(self):
+    def __init__(self, width: int | None = None):
+        self.width = width          # for --- rules (default: the terminal, at most 80)
         self.out: list[str] = []
         self.line_start = True
         self.prefix = ""            # held-back characters at the start of a line
@@ -148,7 +149,7 @@ class Renderer:
         p, self.prefix = self.prefix, ""
         self.line_start = False
         if final and p and _RULE.fullmatch(p):
-            self._raw("\x1b[2m" + "─" * _width() + RESET)
+            self._raw("\x1b[2m" + "─" * min(self.width or _width(), 80) + RESET)
             return
         if m := _HEADING.match(p):
             self.heading = len(m.group(2))
@@ -231,6 +232,6 @@ class Renderer:
         self._emit("*" * n)
 
 
-def render(text: str) -> str:
-    r = Renderer()
+def render(text: str, width: int | None = None) -> str:
+    r = Renderer(width)
     return r.feed(text) + r.finish()

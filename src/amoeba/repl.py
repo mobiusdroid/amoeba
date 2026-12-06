@@ -21,10 +21,12 @@ from prompt_toolkit.history import FileHistory
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.styles import Style
+from prompt_toolkit.utils import get_cwidth
 
 from amoeba import attachments as att
 from amoeba import compaction, exporters
 from amoeba.markdown import Renderer, render
+from amoeba.wrap import WordWrapProcessor, Wrapper, wrap
 from amoeba.attachments import AttachError, Attachment
 from amoeba.client import Client, ServerError
 from amoeba.config import Config
@@ -166,6 +168,9 @@ class Repl:
             # Every line of your input starts with a cyan bar.
             prompt_continuation=lambda width, line, soft: [("class:arrow", "▌"),
                                                            ("", " " * (width - 1))],
+            # Words that don't fit at the end of a row move to the next row whole.
+            input_processors=[WordWrapProcessor(
+                lambda: get_cwidth("".join(t for _, t, *_ in self.prompt_message())))],
             refresh_interval=0.5,   # keeps the background-compaction indicator current
             # A bold cyan arrow (like the "you" label in /history) marks your messages;
             # the text itself stays in the normal colour.
@@ -363,9 +368,17 @@ class Repl:
             content, more = m["content"], ""
             if truncate and len(content) > truncate:
                 content, more = content[:truncate], dim(f" …[{len(content) - truncate:,} more chars]")
-            if m["role"] == "assistant" and self.markdown:
-                content = render(content)
-            print(content + more)
+            reply = m["role"] == "assistant"
+            if reply and self.markdown:
+                content = render(content, self.reply_width())
+            content += more
+            if TTY:
+                content = wrap(content, margin=self.cfg.reply_margin)
+            print(content)
+
+    def reply_width(self) -> int:
+        """Text width of a reply: the terminal minus the reply margins."""
+        return Wrapper(margin=self.cfg.reply_margin).width
 
     # -- talking to the model ----------------------------------------------
     def stream(self, messages: list[dict], show: bool = True, **extra) -> StreamResult:
@@ -374,7 +387,9 @@ class Repl:
         text, reasoning = [], []
         in_reasoning = False
         wrote = False
-        md = Renderer() if self.markdown else None
+        wr = Wrapper(margin=self.cfg.reply_margin) if TTY else None
+        md = Renderer(wr.width if wr else None) if self.markdown else None
+        put = wr.feed if wr else (lambda s: s)
         status.show("waiting for server…")
         try:
             for kind, val in self.client.stream_chat(messages, **extra):
@@ -386,7 +401,7 @@ class Repl:
                     reasoning.append(val)
                     if show and self.cfg.show_reasoning:
                         status.clear()
-                        sys.stdout.write(dim(val))
+                        sys.stdout.write(put(dim(val)))
                         sys.stdout.flush()
                         in_reasoning = wrote = True
                     else:
@@ -396,9 +411,9 @@ class Repl:
                     if show:
                         status.clear()
                         if in_reasoning:
-                            sys.stdout.write("\n\n")
+                            sys.stdout.write(put("\n\n"))
                             in_reasoning = False
-                        sys.stdout.write(md.feed(val) if md else val)
+                        sys.stdout.write(put(md.feed(val) if md else val))
                         sys.stdout.flush()
                         wrote = True
                     else:
@@ -412,7 +427,9 @@ class Repl:
         finally:
             status.clear()
             if md and wrote:
-                sys.stdout.write(md.finish())   # closes any open style, even after Ctrl+C
+                sys.stdout.write(put(md.finish()))   # closes any open style, even after Ctrl+C
+            if wr and wrote:
+                sys.stdout.write(wr.finish())
         if wrote:
             sys.stdout.write("\n")
         if res.interrupted:
@@ -875,7 +892,8 @@ class Repl:
         print(dim(f"Summary covering the first {covered} of {total} messages (updated {when};"
                   " /summary edit to correct it):"))
         print()
-        print(render(chat["summary"]) if self.markdown else chat["summary"])
+        summary = render(chat["summary"], self.reply_width()) if self.markdown else chat["summary"]
+        print(wrap(summary, margin=self.cfg.reply_margin) if TTY else summary)
 
     def cmd_review(self, arg):
         rows = self.db.suggestions()

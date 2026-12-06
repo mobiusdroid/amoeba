@@ -59,6 +59,10 @@ show_reasoning = false
 # **markers**. Only in a terminal; piped output stays plain.
 render_markdown = true
 
+# Blank columns kept on the left and right of replies and of messages shown from
+# history (0 = full width).
+reply_margin = 3
+
 # Print a timing line (prompt/generation speed) after every reply.
 show_stats = true
 
@@ -94,6 +98,7 @@ class Config:
     images_kept: int = 1
     show_stats: bool = True
     render_markdown: bool = True
+    reply_margin: int = 3
     editor: str = ""
     data_dir: Path = DEFAULT_DATA_DIR
     sampling: dict = field(default_factory=dict)

@@ -1,0 +1,202 @@
+"""Word wrapping, so words that reach the right edge move to the next line whole.
+
+Terminals (and prompt_toolkit's input box) wrap at the last column, cutting words in two.
+
+- Wrapper: streaming, ANSI-aware wrapper for printed text (replies, reasoning, history).
+  It holds back only the word being typed out and the spaces before it.
+- WordWrapProcessor: prompt_toolkit input processor that pads the input display so a
+  word that would not fit on the current row starts on the next one. The text you type
+  is not changed; only how it is displayed.
+
+Words longer than a whole line are broken into line-wide pieces.
+"""
+
+from __future__ import annotations
+
+import re
+import shutil
+from typing import Callable
+
+from prompt_toolkit.layout.utils import explode_text_fragments
+from prompt_toolkit.layout.processors import Processor, Transformation, TransformationInput
+from prompt_toolkit.utils import get_cwidth
+
+# Start of a line the renderer decorated: indentation, then a bullet, number or quote bar.
+_HANG = re.compile(r"( *)([•◦▪] |\d{1,3}[.)] |│ )?")
+
+
+def _columns() -> int:
+    return max(shutil.get_terminal_size((80, 24)).columns, 20)
+
+
+class Wrapper:
+    """feed() text (may contain ANSI style codes); returns what can be printed now.
+    Call finish() at the end for whatever is still held back."""
+
+    def __init__(self, width: int | None = None, margin: int = 0):
+        """width: total line width (default: the terminal's). margin: blank columns kept
+        on both the left and the right, inside that width."""
+        self.fixed_width = width
+        self.margin = max(margin, 0)
+        self.width = self._text_width()
+        self.bol = True             # nothing printed on this line yet (margin not out)
+        self.col = 0                # visible column on the current line
+        self.head = ""              # first visible characters of the line (for indent)
+        self.word: list[str] = []   # current word (characters and style codes)
+        self.word_w = 0
+        self.space: list[str] = []  # spaces (and style codes) before the current word
+        self.space_w = 0
+        self.esc: str | None = None # partial escape sequence
+        self.out: list[str] = []
+
+    def feed(self, text: str) -> str:
+        for ch in text:
+            self._char(ch)
+        s = "".join(self.out)
+        self.out.clear()
+        return s
+
+    def finish(self) -> str:
+        if self.esc:
+            self._code(self.esc)
+            self.esc = None
+        self._end_word()
+        self.out += self.space
+        self.space, self.space_w = [], 0
+        s = "".join(self.out)
+        self.out.clear()
+        return s
+
+    # ------------------------------------------------------------------------------
+    def _text_width(self) -> int:
+        total = self.fixed_width or _columns()
+        margin = min(self.margin, max((total - 20) // 2, 0))   # keep at least 20 columns
+        self.pad = " " * margin
+        return total - 2 * margin
+
+    def _code(self, code: str):
+        """Zero-width text (style codes): kept in order with the text around it."""
+        (self.word if self.word else self.space).append(code)
+
+    def _char(self, ch: str):
+        if self.esc is not None:
+            self.esc += ch
+            # CSI (ESC [ ... final byte 0x40-0x7e); anything else is ESC + one char.
+            if (self.esc[1] != "[" and len(self.esc) == 2) or \
+               (len(self.esc) > 2 and "\x40" <= ch <= "\x7e"):
+                self._code(self.esc)
+                self.esc = None
+            return
+        if ch == "\x1b":
+            self.esc = ch
+        elif ch == "\n":
+            self._end_word()
+            # Trailing spaces are dropped (they could spill onto a line of their own).
+            self.out += [s for s in self.space if s.startswith("\x1b")]
+            self.out.append("\n")
+            self.space, self.space_w = [], 0
+            self.col, self.head, self.bol = 0, "", True
+            self.width = self._text_width()
+        elif ch == " " or ch == "\t":
+            self._end_word()
+            self.space.append(ch)
+            self.space_w += 8 - (self.col + self.space_w) % 8 if ch == "\t" else 1
+        elif ch == "\r" or ord(ch) < 32:
+            self._code(ch)
+        else:
+            w = max(get_cwidth(ch), 0)
+            # A word wider than the whole line is broken into line-wide pieces.
+            if self.word and self.word_w + w > self.width:
+                self._end_word()
+            self.word.append(ch)
+            self.word_w += w
+
+    def _indent(self) -> tuple[str, int]:
+        m = _HANG.match(self.head)
+        spaces, mark = m.group(1), m.group(2) or ""
+        indent = spaces + ("│ " if mark == "│ " else " " * len(mark))
+        return (indent, len(indent)) if len(indent) <= self.width // 2 else ("", 0)
+
+    def _end_word(self):
+        if not self.word:
+            return
+        end = self.col + self.space_w + self.word_w
+        wrap = end > self.width and self.col
+        indent, indent_w = self._indent() if wrap else ("", 0)
+        if wrap and indent_w + self.word_w <= self.width:
+            self.out += [s for s in self.space if s.startswith("\x1b")]
+            self.out += ["\n", self.pad, indent] + self.word
+            self.col = indent_w + self.word_w
+        else:
+            if self.bol:
+                self.out.append(self.pad)
+            self.out += self.space + self.word
+            if len(self.head) < 24:
+                self.head += "".join(c for c in self.space + self.word if not c.startswith("\x1b"))
+            # Past the edge the terminal wrapped it; carry on from where it ended up.
+            self.col = end if end <= self.width else (end % self.width or self.width)
+        self.word, self.word_w = [], 0
+        self.space, self.space_w = [], 0
+        self.bol = False
+
+
+def wrap(text: str, width: int | None = None, margin: int = 0) -> str:
+    w = Wrapper(width, margin)
+    return w.feed(text) + w.finish()
+
+
+class WordWrapProcessor(Processor):
+    """Input processor: a word that doesn't fit at the end of a row starts the next row.
+
+    prefix_width returns the width of the prompt (and of the continuation prefix, which
+    PromptSession makes the same width) that takes up the start of every row."""
+
+    def __init__(self, prefix_width: Callable[[], int]):
+        self.prefix_width = prefix_width
+
+    def apply_transformation(self, ti: TransformationInput) -> Transformation:
+        cap = ti.width - self.prefix_width()
+        if cap < 10:
+            return Transformation(ti.fragments)
+        chars = explode_text_fragments(ti.fragments)
+        out = []
+        pads: list[tuple[int, int]] = []   # (position before padding, number of spaces)
+        x = 0
+        for i, frag in enumerate(chars):
+            style, ch = frag[0], frag[1]
+            if "[ZeroWidthEscape]" in style:
+                out.append(frag)
+                continue
+            if not ch.isspace() and (i == 0 or chars[i - 1][1].isspace()):
+                j, word_w = i, 0
+                while j < len(chars) and not chars[j][1].isspace():
+                    if "[ZeroWidthEscape]" not in chars[j][0]:
+                        word_w += get_cwidth(chars[j][1])
+                    j += 1
+                if x and x + word_w > cap and word_w <= cap:
+                    out.append(("", " " * (cap - x)))
+                    pads.append((i, cap - x))
+                    x = 0
+            w = get_cwidth(ch)
+            if x + w > cap:
+                x = 0
+            x += w
+            out.append(frag)
+        if not pads:
+            return Transformation(ti.fragments)
+
+        def source_to_display(i: int) -> int:
+            return i + sum(n for pos, n in pads if pos <= i)
+
+        def display_to_source(d: int) -> int:
+            shift = 0
+            for pos, n in pads:
+                start = pos + shift
+                if d < start:
+                    break
+                if d < start + n:
+                    return pos
+                shift += n
+            return d - shift
+
+        return Transformation(out, source_to_display, display_to_source)
