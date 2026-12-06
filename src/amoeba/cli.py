@@ -1,0 +1,217 @@
+"""Command-line entry point."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from datetime import datetime
+from pathlib import Path
+
+from amoeba import config as config_mod
+from amoeba import exporters, openwebui
+from amoeba.db import DB
+
+
+def _parse_selection(text: str, n: int) -> list[int]:
+    text = text.strip().lower()
+    if text in ("all", "*"):
+        return list(range(n))
+    picked = set()
+    for part in text.replace(",", " ").split():
+        if "-" in part:
+            a, _, b = part.partition("-")
+            if a.isdigit() and b.isdigit():
+                picked.update(range(int(a) - 1, int(b)))
+        elif part.isdigit():
+            picked.add(int(part) - 1)
+    return sorted(i for i in picked if 0 <= i < n)
+
+
+def cmd_import(args, cfg) -> int:
+    if args.db:
+        db_path = Path(args.db).expanduser()
+        data_dir = db_path.parent
+    else:
+        data_dir = openwebui.find_data_dir()
+        db_path = data_dir / "webui.db" if data_dir else None
+    uploads = Path(args.uploads).expanduser() if args.uploads else (data_dir / "uploads" if data_dir else None)
+    print(f"Open WebUI data dir: {data_dir or 'not found (use --db / --uploads)'}")
+
+    items: list[dict] = []
+    if not args.no_chats:
+        if args.file:
+            items = openwebui.load_export(Path(args.file).expanduser())
+        elif db_path and db_path.exists():
+            items = openwebui.load_chats_from_db(db_path)
+        else:
+            print("No export file given and webui.db not found.", file=sys.stderr)
+            return 1
+        if args.match:
+            items = [c for c in items if args.match.lower() in openwebui.chat_title(c).lower()]
+        if args.list or args.select:
+            for i, c in enumerate(items, 1):
+                n = len(openwebui.active_branch(c))
+                print(f"{i:>3}. {openwebui.chat_title(c)}  ({n} messages)")
+            if args.list:
+                return 0
+            chosen = _parse_selection(input("Import which chats? (e.g. 1,3-5 or all) "), len(items))
+            items = [items[i] for i in chosen]
+
+    db = DB(cfg.db_path)
+    if items:
+        stats = openwebui.import_chats(db, items, uploads, update=args.update)
+        print(f"chats: {stats['imported']} imported, {stats['updated']} updated, "
+              f"{stats['skipped']} already present (use --update to re-import), {stats['empty']} empty"
+              + (f", {stats['missing_files']} attachments not found" if stats["missing_files"] else ""))
+        if stats["summaries"]:
+            print(f"summaries: {stats['summaries']} Open WebUI compaction summaries imported")
+    if not args.no_memories:
+        if db_path and db_path.exists():
+            stats = openwebui.import_memories(db, openwebui.load_memories_from_db(db_path))
+            print(f"memories: {stats['imported']} imported, {stats['skipped']} already present or deleted")
+        else:
+            print("memories: skipped (they are not in the export file; pass --db path/to/webui.db)")
+    return 0
+
+
+def cmd_export(args, cfg) -> int:
+    db = DB(cfg.db_path)
+    stamp = datetime.now().strftime("%Y%m%d-%H%M")
+    if args.what == "memories":
+        if args.to_openwebui:
+            if not args.key:
+                print("--to-openwebui needs --key (Open WebUI: Settings > Account > API keys)",
+                      file=sys.stderr)
+                return 1
+            contents = [m["content"] for m in db.memories(all_chats=True)]
+            stats = openwebui.push_memories(args.to_openwebui, args.key, contents)
+            print(f"memories: {stats['added']} added to Open WebUI, {stats['skipped']} already there")
+            return 0
+        out = Path(args.output or f"amoeba-memories-{stamp}.json").expanduser()
+        exporters.export_memories(db, out)
+        print(f"exported {len(db.memories(all_chats=True))} memories to {out.resolve()}")
+        return 0
+
+    ids = exporters.chat_ids_or_all(db, args.chat)
+    for i in ids:
+        if not db.get_chat(i):
+            print(f"no chat #{i}", file=sys.stderr)
+            return 1
+    default = {"openwebui": f"amoeba-openwebui-{stamp}.json",
+               "jsonl": f"amoeba-{stamp}.jsonl",
+               "markdown": f"amoeba-markdown-{stamp}"}[args.format]
+    out = Path(args.output or default).expanduser()
+    getattr(exporters, f"export_{args.format}")(db, ids, out)
+    print(f"exported {len(ids)} chats ({args.format}) to {out.resolve()}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    p = argparse.ArgumentParser(prog="amoeba", description="Minimal terminal chat for llama-server.")
+    p.add_argument("--config", help=f"config file (default {config_mod.CONFIG_PATH})")
+    sub = p.add_subparsers(dest="cmd", metavar="command")
+
+    s = sub.add_parser("new", help="start a new chat")
+    s.add_argument("title", nargs="?", default="")
+    s.add_argument("--system", help="system prompt for this chat")
+
+    s = sub.add_parser("open", help="open a chat by number or title")
+    s.add_argument("chat")
+
+    s = sub.add_parser("list", help="list chats")
+    s.add_argument("-n", type=int, default=30, help="how many (default 30)")
+
+    s = sub.add_parser("search", help="full-text search across all chats")
+    s.add_argument("words", nargs="+")
+
+    s = sub.add_parser("import", help="import chats and memories from Open WebUI")
+    s.add_argument("source", choices=["openwebui"])
+    s.add_argument("file", nargs="?", help="export JSON (default: read Open WebUI's webui.db directly)")
+    s.add_argument("--db", help="path to Open WebUI's webui.db (auto-detected if omitted)")
+    s.add_argument("--uploads", help="Open WebUI uploads dir for attachments (auto-detected)")
+    s.add_argument("--match", help="only chats whose title contains this text")
+    s.add_argument("--select", action="store_true", help="pick chats interactively")
+    s.add_argument("--list", action="store_true", help="list chats that would be imported and stop")
+    s.add_argument("--update", action="store_true", help="re-import chats that were imported before (replaces their messages)")
+    s.add_argument("--no-memories", action="store_true", help="don't import memories")
+    s.add_argument("--no-chats", action="store_true", help="only import memories")
+
+    s = sub.add_parser("export", help="export chats or memories")
+    s.add_argument("what", choices=["chats", "memories"])
+    s.add_argument("--format", choices=exporters.FORMATS, default="openwebui",
+                   help="chats format (default openwebui)")
+    s.add_argument("--chat", type=int, action="append", help="chat number (repeatable; default all)")
+    s.add_argument("-o", "--output", help="output file (directory for markdown)")
+    s.add_argument("--to-openwebui", metavar="URL", help="memories: add them to a running Open WebUI")
+    s.add_argument("--key", help="Open WebUI API key for --to-openwebui")
+
+    s = sub.add_parser("backup", help="copy the database (chats, attachments, memories) to a file")
+    s.add_argument("-o", "--output")
+
+    sub.add_parser("config", help="create the config file if needed and show its path")
+
+    args = p.parse_args(argv)
+    cfg = config_mod.load(args.config)
+
+    if args.cmd == "config":
+        created = config_mod.write_default(cfg.path)
+        print(f"{'created' if created else 'config file:'} {cfg.path}")
+        return 0
+    if args.cmd == "import":
+        return cmd_import(args, cfg)
+    if args.cmd == "export":
+        return cmd_export(args, cfg)
+    if args.cmd == "backup":
+        out = Path(args.output or f"amoeba-backup-{datetime.now():%Y%m%d-%H%M}.db").expanduser()
+        DB(cfg.db_path).backup(out)
+        print(f"backed up to {out.resolve()}")
+        return 0
+
+    db = DB(cfg.db_path)
+    if args.cmd == "list":
+        for c in db.list_chats(args.n):
+            print(f"#{c['id']:<4} {datetime.fromtimestamp(c['updated_at']):%Y-%m-%d %H:%M} "
+                  f"{c['n']:>4} msgs  {c['title'] or '(untitled)'}")
+        return 0
+    if args.cmd == "search":
+        for r in db.search(" ".join(args.words)):
+            print(f"#{r['chat_id']:<4} {r['title']}: {' '.join(r['snippet'].split())}")
+        return 0
+
+    if not sys.stdin.isatty() or not sys.stdout.isatty():
+        print("amoeba's chat mode needs an interactive terminal", file=sys.stderr)
+        return 1
+
+    from amoeba.client import Client
+    from amoeba.repl import Repl
+
+    if args.cmd == "new":
+        chat_id = db.create_chat(args.title, args.system)
+    elif args.cmd == "open":
+        key = args.chat.lstrip("#")
+        chat = db.get_chat(int(key)) if key.isdigit() else None
+        if not chat:
+            matches = db.find_chats_by_title(args.chat)
+            chat = matches[0] if len(matches) == 1 else None
+            if len(matches) > 1:
+                print("several chats match; use the number:")
+                for c in matches:
+                    print(f"  #{c['id']:<4} {c['title']}")
+                return 1
+        if not chat:
+            print(f"no chat matching {args.chat!r}", file=sys.stderr)
+            return 1
+        chat_id = chat["id"]
+    else:
+        last = db.get_state("last_chat_id")
+        chat = db.get_chat(int(last)) if last and last.isdigit() else None
+        chat_id = chat["id"] if chat else db.create_chat()
+    db.set_state("last_chat_id", chat_id)
+
+    client = Client(cfg)
+    try:
+        Repl(cfg, db, client, chat_id).run()
+    finally:
+        client.close()
+        db.close()
+    return 0

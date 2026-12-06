@@ -1,0 +1,443 @@
+"""Import from / export to Open WebUI.
+
+Open WebUI stores a chat as a tree (history.messages, linked by parentId/childrenIds)
+because regenerating or editing a message creates a branch. We import the branch that
+was being viewed (history.currentId walked back to the root) and keep the original JSON
+so alternate branches survive an export back to Open WebUI.
+
+Uploaded files are not embedded in the export JSON; they are referenced by id and live
+in Open WebUI's data/uploads directory as "<file id>_<filename>".
+"""
+
+from __future__ import annotations
+
+import base64
+import glob
+import json
+import os
+import re
+import sqlite3
+import time
+from pathlib import Path
+
+import httpx
+
+from amoeba.attachments import AttachError, data_url, from_bytes, render_text
+from amoeba.db import DB, load_meta
+
+SOURCE = "openwebui"
+
+_DETAILS_RE = re.compile(
+    r'<details\s+type="(?:reasoning|tool_calls|code_interpreter)"[^>]*>.*?</details>\s*', re.S
+)
+_DATA_URL_RE = re.compile(r"^data:([^;,]+)?(;base64)?,(.*)$", re.S)
+
+
+# -- locating Open WebUI's data ------------------------------------------------
+
+def find_data_dir() -> Path | None:
+    candidates = []
+    if os.environ.get("DATA_DIR"):
+        candidates.append(os.environ["DATA_DIR"])
+    home = str(Path.home())
+    for pattern in (
+        f"{home}/.local/share/uv/tools/open-webui/lib/python*/site-packages/open_webui/data",
+        f"{home}/.local/share/pipx/venvs/open-webui/lib/python*/site-packages/open_webui/data",
+        f"{home}/.local/lib/python*/site-packages/open_webui/data",
+        "/usr/local/lib/python*/site-packages/open_webui/data",
+        "/app/backend/data",
+    ):
+        candidates.extend(sorted(glob.glob(pattern), reverse=True))
+    for c in candidates:
+        if (Path(c) / "webui.db").exists():
+            return Path(c)
+    return None
+
+
+def _ro_connect(db_path: Path) -> sqlite3.Connection:
+    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    con.row_factory = sqlite3.Row
+    return con
+
+
+# -- reading -------------------------------------------------------------------
+
+def _ts(value) -> float | None:
+    """Normalise second/millisecond/nanosecond timestamps to seconds."""
+    if value in (None, ""):
+        return None
+    try:
+        ts = float(value)
+    except (TypeError, ValueError):
+        return None
+    while ts > 1e11:
+        ts /= 1000
+    return ts
+
+
+def load_export(path: Path) -> list[dict]:
+    data = json.loads(Path(path).read_text())
+    if isinstance(data, dict):
+        data = [data]
+    if not isinstance(data, list):
+        raise ValueError("unrecognised Open WebUI export (expected a list of chats)")
+    return [c for c in data if isinstance(c, dict)]
+
+
+def _json(value):
+    if isinstance(value, str):
+        try:
+            return json.loads(value)
+        except ValueError:
+            return value
+    return value
+
+
+def _messages_from_table(con: sqlite3.Connection, chat_id: str) -> dict:
+    """Newer Open WebUI keeps messages in a chat_message table instead of the chat JSON.
+
+    Row ids there are "<chat id>-<message id>"; parent_id and current_message_id use the
+    bare message id. Rebuild the history.messages tree that the export format uses.
+    """
+    msgs = {}
+    prefix = f"{chat_id}-"
+    for r in con.execute("SELECT * FROM chat_message WHERE chat_id = ? ORDER BY created_at", (chat_id,)):
+        r = dict(r)
+        mid = r["id"][len(prefix):] if r["id"].startswith(prefix) else r["id"]
+        data = _json(r.get("data")) or {}
+        msg = dict(data) if isinstance(data, dict) else {}
+        content = _json(r.get("content") or "")  # stored JSON-encoded (string or parts list)
+        if not isinstance(content, (str, list)):
+            content = r.get("content") or ""
+        msg.update({
+            "id": mid, "parentId": r.get("parent_id"), "role": r.get("role"),
+            "content": content,
+            "timestamp": r.get("created_at"), "model": r.get("model_id"),
+        })
+        for key in ("files", "usage", "error", "output", "sources", "meta"):
+            value = _json(r.get(key))
+            if value:
+                msg[key] = value
+        if r.get("context_summary"):
+            msg["contextSummary"] = r["context_summary"]
+        msgs[mid] = msg
+    for m in msgs.values():
+        m["childrenIds"] = []
+    for m in msgs.values():
+        if m.get("parentId") in msgs:
+            msgs[m["parentId"]]["childrenIds"].append(m["id"])
+    return msgs
+
+
+def load_chats_from_db(db_path: Path) -> list[dict]:
+    con = _ro_connect(db_path)
+    try:
+        has_table = con.execute(
+            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_message'"
+        ).fetchone()
+        out = []
+        for r in con.execute("SELECT * FROM chat ORDER BY updated_at").fetchall():
+            item = dict(r)
+            item["chat"] = _json(item["chat"])
+            if not isinstance(item["chat"], dict):
+                continue
+            item["meta"] = _json(item.get("meta"))
+            history = item["chat"].get("history") or {}
+            if not history.get("messages") and has_table:
+                item["chat"]["history"] = {
+                    "messages": _messages_from_table(con, item["id"]),
+                    "currentId": item.get("current_message_id"),
+                }
+            out.append(item)
+        return out
+    finally:
+        con.close()
+
+
+def load_memories_from_db(db_path: Path) -> list[dict]:
+    con = _ro_connect(db_path)
+    try:
+        return [dict(r) for r in con.execute("SELECT * FROM memory ORDER BY created_at")]
+    finally:
+        con.close()
+
+
+def chat_body(item: dict) -> dict:
+    return item.get("chat") if isinstance(item.get("chat"), dict) else item
+
+
+def chat_title(item: dict) -> str:
+    return item.get("title") or chat_body(item).get("title") or "Untitled"
+
+
+def active_branch(item: dict) -> list[dict]:
+    chat = chat_body(item)
+    history = chat.get("history") or {}
+    msgs = history.get("messages") or {}
+    if not msgs:
+        return [m for m in chat.get("messages") or [] if isinstance(m, dict)]
+    current = history.get("currentId") or item.get("current_message_id")
+    if current not in msgs:
+        leaves = [m for m in msgs.values() if not m.get("childrenIds")]
+        current = max(leaves or msgs.values(), key=lambda m: m.get("timestamp") or 0).get("id")
+    path, seen = [], set()
+    while current and current in msgs and current not in seen:
+        seen.add(current)
+        path.append(msgs[current])
+        current = msgs[current].get("parentId")
+    return path[::-1]
+
+
+def clean_content(content) -> str:
+    if isinstance(content, list):  # OpenAI-style parts
+        content = "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
+    if not isinstance(content, str):
+        return ""
+    return _DETAILS_RE.sub("", content).strip()
+
+
+def _file_bytes(f: dict, uploads: Path | None) -> tuple[str, str | None, bytes | None]:
+    inner = f.get("file") if isinstance(f.get("file"), dict) else {}
+    meta = inner.get("meta") if isinstance(inner.get("meta"), dict) else {}
+    name = f.get("name") or inner.get("filename") or meta.get("name") or "file"
+    mime = f.get("content_type") or meta.get("content_type")
+    url = f.get("url") or ""
+    m = _DATA_URL_RE.match(url)
+    if m:
+        raw = base64.b64decode(m.group(3)) if m.group(2) else m.group(3).encode()
+        return name, m.group(1) or mime, raw
+    fid = f.get("id") or inner.get("id")
+    candidates = [inner.get("path")]
+    if uploads and fid:
+        candidates.append(str(uploads / f"{fid}_{name}"))
+        candidates.extend(glob.glob(str(uploads / f"{glob.escape(fid)}_*")))
+    for c in candidates:
+        if c and os.path.isfile(c):
+            return name, mime, Path(c).read_bytes()
+    return name, mime, None
+
+
+# -- importing -----------------------------------------------------------------
+
+def branch_summary(branch: list[dict]) -> tuple[str | None, str | None]:
+    """Open WebUI's latest compaction summary on this branch, and the id of the last message
+    it covers. A contextSummary stored on message X summarizes the messages before X."""
+    for i in range(len(branch) - 1, -1, -1):
+        summary = branch[i].get("contextSummary")
+        if isinstance(summary, str) and summary.strip():
+            return summary.strip(), (branch[i - 1].get("id") if i > 0 else None)
+    return None, None
+
+
+def _apply_summary(db: DB, chat_id: int, summary: str | None, covered_source_id: str | None) -> bool:
+    if not summary or not covered_source_id:
+        return False
+    for m in db.messages(chat_id):
+        if load_meta(m).get("source_id") == covered_source_id:
+            db.set_summary(chat_id, summary, m["id"])
+            return True
+    return False
+
+
+def import_chats(db: DB, items: list[dict], uploads: Path | None, *, update=False,
+                 log=print) -> dict:
+    stats = {"imported": 0, "updated": 0, "skipped": 0, "empty": 0, "missing_files": 0,
+             "summaries": 0}
+    for item in items:
+        oid = item.get("id") or chat_body(item).get("id")
+        title = chat_title(item)
+        existing = db.find_chat_by_source(SOURCE, oid) if oid else None
+        branch = active_branch(item)
+        summary, covered = branch_summary(branch)
+        if existing and not update:
+            stats["skipped"] += 1
+            # Older amoeba versions didn't import summaries: fill them in.
+            if not existing["summary"] and _apply_summary(db, existing["id"], summary, covered):
+                stats["summaries"] += 1
+            continue
+        if not branch:
+            stats["empty"] += 1
+            continue
+
+        chat = chat_body(item)
+        params = chat.get("params") if isinstance(chat.get("params"), dict) else {}
+        system = chat.get("system") or params.get("system") or None
+        created = _ts(item.get("created_at")) or _ts(chat.get("timestamp")) or time.time()
+        updated = _ts(item.get("updated_at")) or created
+        if existing:
+            # Replace the messages but keep the chat itself (its number, chat-only memories).
+            chat_id = existing["id"]
+            db.delete_messages(chat_id)
+            db.update_chat(chat_id, title=title, system_prompt=system, created_at=created,
+                           updated_at=updated, raw=json.dumps(item), context_start_id=0)
+            db.set_summary(chat_id, None, 0)
+        else:
+            chat_id = db.create_chat(title, system, uuid=oid, created_at=created, updated_at=updated,
+                                     source=SOURCE, source_id=oid, raw=json.dumps(item))
+        for m in branch:
+            role = m.get("role")
+            if role not in ("user", "assistant"):
+                continue
+            meta = {"source_id": m.get("id")}
+            for key in ("usage", "error"):
+                if m.get(key):
+                    meta[key] = m[key]
+            mid = db.add_message(
+                chat_id, role, clean_content(m.get("content")), model=m.get("model"),
+                created_at=_ts(m.get("timestamp")), uuid=m.get("id"), meta=meta, touch=False,
+            )
+            for f in m.get("files") or []:
+                if not isinstance(f, dict):
+                    continue
+                name, mime, data = _file_bytes(f, uploads)
+                fmeta = {"openwebui_file": {k: v for k, v in f.items() if k != "url" or
+                                            not str(v).startswith("data:")}}
+                if data is None:
+                    stats["missing_files"] += 1
+                    kind = "image" if (mime or "").startswith("image/") or f.get("type") == "image" else "text"
+                    db.add_attachment(mid, kind, name, mime or "", meta=fmeta)
+                    log(f"  ! {title!r}: attachment {name} not found, kept as a placeholder")
+                    continue
+                try:
+                    att = from_bytes(name, data, mime)
+                except AttachError as e:
+                    log(f"  ! {title!r}: skipped attachment {name}: {e}")
+                    continue
+                db.add_attachment(mid, att.kind, att.name, att.mime, data=att.data, text=att.text,
+                                  meta=fmeta)
+        if _apply_summary(db, chat_id, summary, covered):
+            stats["summaries"] += 1
+        stats["updated" if existing else "imported"] += 1
+    return stats
+
+
+def import_memories(db: DB, rows: list[dict]) -> dict:
+    stats = {"imported": 0, "skipped": 0}
+    for r in rows:
+        content = (r.get("content") or "").strip()
+        if (not content or db.find_memory_by_source(SOURCE, r.get("id"))
+                or db.memory_was_deleted(SOURCE, r.get("id"))):
+            stats["skipped"] += 1
+            continue
+        meta = {k: r.get(k) for k in ("type", "path") if r.get(k)}
+        db.add_memory(content, uuid=r.get("id"), created_at=_ts(r.get("created_at")),
+                      updated_at=_ts(r.get("updated_at")), source=SOURCE, source_id=r.get("id"),
+                      meta=meta)
+        stats["imported"] += 1
+    return stats
+
+
+# -- exporting -----------------------------------------------------------------
+
+def _export_files(attachments) -> tuple[list[dict], list[str]]:
+    """Returns (Open WebUI file entries, text blocks to inline into the message)."""
+    files, inline = [], []
+    for a in attachments:
+        original = load_meta(a).get("openwebui_file")
+        if a["kind"] == "image" and a["data"]:
+            files.append({"type": "image", "url": data_url(a["mime"], a["data"]),
+                          "name": a["name"]})
+        elif original:
+            files.append(original)
+        elif a["kind"] == "text":
+            inline.append(render_text(a["name"], a["text"] or ""))
+    return files, inline
+
+
+def export_chat(db: DB, chat_id: int) -> dict:
+    chat = db.get_chat(chat_id)
+    raw = json.loads(chat["raw"]) if chat["raw"] else {}
+    raw_body = chat_body(raw) if raw else {}
+    raw_msgs = dict((raw_body.get("history") or {}).get("messages") or {})
+    original_path = {m.get("id") for m in active_branch(raw)} if raw else set()
+
+    attachments = db.attachments_for_chat(chat_id)
+    ours, models = [], []
+    prev_id = None
+    for m in db.messages(chat_id):
+        meta = load_meta(m)
+        mid = meta.get("source_id") or m["uuid"]
+        files, inline = _export_files(attachments.get(m["id"], []))
+        content = "\n\n".join(inline + [m["content"]]) if inline else m["content"]
+        msg = dict(raw_msgs.get(mid) or {})
+        msg.update({"id": mid, "parentId": prev_id, "childrenIds": [], "role": m["role"],
+                    "content": content, "timestamp": int(m["created_at"])})
+        if files:
+            msg["files"] = files
+        if m["role"] == "assistant":
+            model = m["model"] or msg.get("model") or "llama-server"
+            msg["model"] = model
+            msg.setdefault("done", True)
+            if model not in models:
+                models.append(model)
+        msg["_db_id"] = m["id"]
+        ours.append(msg)
+        prev_id = mid
+
+    # Our summary goes where Open WebUI keeps its compaction summary: on the first message
+    # after the ones it covers (or the last message, if it covers everything).
+    if chat["summary"] and ours:
+        target = next((x for x in ours if x["_db_id"] > chat["summary_upto_id"]), ours[-1])
+        target["contextSummary"] = chat["summary"]
+    for x in ours:
+        x.pop("_db_id", None)
+
+    # Keep alternate branches from the original Open WebUI chat whose ancestors still exist.
+    tree = {m["id"]: m for m in ours}
+    extras = {k: dict(v) for k, v in raw_msgs.items() if k not in tree and k not in original_path}
+    changed = True
+    while changed:
+        changed = False
+        for k, v in list(extras.items()):
+            if v.get("parentId") is None or v["parentId"] in tree:
+                tree[k] = v
+                del extras[k]
+                changed = True
+    for v in tree.values():
+        v["childrenIds"] = []
+    for v in tree.values():
+        parent = v.get("parentId")
+        if parent in tree:
+            tree[parent]["childrenIds"].append(v["id"])
+
+    created = int(chat["created_at"])
+    body = dict(raw_body)
+    body.update({
+        "title": chat["title"] or "Untitled",
+        "models": models or raw_body.get("models") or ["llama-server"],
+        "history": {"messages": tree, "currentId": prev_id},
+        "messages": ours,
+        "timestamp": raw_body.get("timestamp") or created * 1000,
+    })
+    if chat["system_prompt"]:
+        body["system"] = chat["system_prompt"]
+    item = dict(raw)
+    item.update({
+        "id": chat["uuid"],
+        "title": chat["title"] or "Untitled",
+        "chat": body,
+        "created_at": created,
+        "updated_at": int(chat["updated_at"]),
+        "current_message_id": prev_id,
+    })
+    for k, v in (("user_id", ""), ("share_id", None), ("archived", False), ("pinned", False),
+                 ("meta", {}), ("folder_id", None)):
+        item.setdefault(k, v)
+    return item
+
+
+def push_memories(url: str, key: str, contents: list[str], log=print) -> dict:
+    """Add memories to a running Open WebUI via its API, skipping exact duplicates."""
+    stats = {"added": 0, "skipped": 0}
+    headers = {"Authorization": f"Bearer {key}"}
+    with httpx.Client(base_url=url.rstrip("/"), headers=headers, timeout=30) as http:
+        r = http.get("/api/v1/memories/")
+        r.raise_for_status()
+        existing = {(m.get("content") or "").strip() for m in r.json()}
+        for content in contents:
+            if content.strip() in existing:
+                stats["skipped"] += 1
+                continue
+            http.post("/api/v1/memories/add", json={"content": content}).raise_for_status()
+            stats["added"] += 1
+    return stats

@@ -1,0 +1,142 @@
+"""Configuration: ~/.config/amoeba/config.toml plus environment overrides."""
+
+from __future__ import annotations
+
+import os
+import sys
+import tomllib
+from dataclasses import dataclass, field
+from pathlib import Path
+
+
+def _xdg(var: str, default: str) -> Path:
+    value = os.environ.get(var)
+    return Path(value) if value else Path.home() / default
+
+
+CONFIG_PATH = _xdg("XDG_CONFIG_HOME", ".config") / "amoeba" / "config.toml"
+DEFAULT_DATA_DIR = _xdg("XDG_DATA_HOME", ".local/share") / "amoeba"
+
+DEFAULT_CONFIG_TEXT = """\
+# amoeba configuration
+
+# Base URL of llama-server (no trailing /v1).
+server_url = "http://127.0.0.1:9931"
+
+# API key, if llama-server was started with --api-key / LLAMA_ARG_API_KEY.
+# Can also be provided with the AMOEBA_API_KEY environment variable.
+api_key = ""
+
+# Model name sent with each request. llama-server ignores this; leave empty.
+model = ""
+
+# Default system prompt for new chats ("" = none). Per-chat override: /system
+system_prompt = ""
+
+# Max tokens of context to send. 0 = use the server's context size.
+# A lower value makes the first turn of a long chat faster to process.
+context_limit = 0
+
+# Tokens kept free for the model's reply when fitting history into context.
+reply_reserve = 4096
+
+# Compaction: when a chat nears the context limit, the model writes a summary of the
+# conversation so far and older messages are then sent only as that summary.
+auto_compact = true
+compact_at = 0.85       # compact after a reply once the context is this full (0-1)
+compact_keep = 0.35     # share of the context kept as verbatim recent messages afterwards
+summary_words = 700     # target length of the summary
+
+# Only the most recent message(s) with images send them to the model; older images are
+# replaced by a short note. Each image sent costs ~a minute whenever the server's cache is
+# lost if the vision encoder runs on the CPU (--no-mmproj-offload). 0 = never resend images.
+images_kept = 1
+
+# Print the model's reasoning/thinking text (dimmed) if it produces any.
+show_reasoning = false
+
+# Format the model's markdown (bold, headings, bullets, code) instead of showing the raw
+# **markers**. Only in a terminal; piped output stays plain.
+render_markdown = true
+
+# Print a timing line (prompt/generation speed) after every reply.
+show_stats = true
+
+# Editor for /edit and /memories edit ("" = $VISUAL, $EDITOR, then nano/vi).
+editor = ""
+
+# Where the database lives ("" = ~/.local/share/amoeba).
+data_dir = ""
+
+# Extra sampling parameters passed straight to llama-server, e.g.:
+[sampling]
+# temperature = 0.7
+# top_p = 0.95
+# top_k = 40
+# min_p = 0.05
+# max_tokens = 2048
+"""
+
+
+@dataclass
+class Config:
+    server_url: str = "http://127.0.0.1:9931"
+    api_key: str = ""
+    model: str = ""
+    system_prompt: str = ""
+    context_limit: int = 0
+    reply_reserve: int = 4096
+    show_reasoning: bool = False
+    auto_compact: bool = True
+    compact_at: float = 0.85
+    compact_keep: float = 0.35
+    summary_words: int = 700
+    images_kept: int = 1
+    show_stats: bool = True
+    render_markdown: bool = True
+    editor: str = ""
+    data_dir: Path = DEFAULT_DATA_DIR
+    sampling: dict = field(default_factory=dict)
+    path: Path = CONFIG_PATH
+
+    @property
+    def db_path(self) -> Path:
+        return self.data_dir / "chat.db"
+
+
+def load(path: str | os.PathLike | None = None) -> Config:
+    path = Path(path or os.environ.get("AMOEBA_CONFIG") or CONFIG_PATH).expanduser()
+    cfg = Config(path=path)
+    raw: dict = {}
+    if path.exists():
+        try:
+            raw = tomllib.loads(path.read_text())
+        except tomllib.TOMLDecodeError as e:
+            sys.exit(f"amoeba: error in {path}: {e}")
+    for key, value in raw.items():
+        if key == "data_dir":
+            if value:
+                cfg.data_dir = Path(value).expanduser()
+        elif key in ("path",) or not hasattr(cfg, key):
+            print(f"amoeba: ignoring unknown config key {key!r}", file=sys.stderr)
+        else:
+            setattr(cfg, key, value)
+
+    cfg.server_url = os.environ.get("AMOEBA_URL", cfg.server_url).rstrip("/")
+    if cfg.server_url.endswith("/v1"):
+        cfg.server_url = cfg.server_url[:-3]
+    cfg.api_key = (
+        os.environ.get("AMOEBA_API_KEY")
+        or cfg.api_key
+        or os.environ.get("LLAMA_ARG_API_KEY", "")
+    )
+    return cfg
+
+
+def write_default(path: Path) -> bool:
+    """Create a commented default config file. Returns False if it already exists."""
+    if path.exists():
+        return False
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(DEFAULT_CONFIG_TEXT)
+    return True

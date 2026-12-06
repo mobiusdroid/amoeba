@@ -1,0 +1,344 @@
+"""SQLite storage: chats, messages, attachments, memories. One file, easy to back up."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+import time
+import uuid as _uuid
+from pathlib import Path
+
+SCHEMA = """
+CREATE TABLE chats (
+    id INTEGER PRIMARY KEY,
+    uuid TEXT NOT NULL UNIQUE,
+    title TEXT NOT NULL DEFAULT '',
+    system_prompt TEXT,                       -- NULL = use config default
+    context_start_id INTEGER NOT NULL DEFAULT 0,  -- first message id sent to the model
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    source TEXT,                              -- e.g. 'openwebui' for imported chats
+    source_id TEXT,
+    raw TEXT,                                 -- original imported JSON, kept for lossless export
+    UNIQUE (source, source_id)
+);
+CREATE TABLE messages (
+    id INTEGER PRIMARY KEY,
+    uuid TEXT NOT NULL UNIQUE,
+    chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+    role TEXT NOT NULL,
+    content TEXT NOT NULL DEFAULT '',
+    reasoning TEXT,
+    model TEXT,
+    created_at REAL NOT NULL,
+    meta TEXT
+);
+CREATE INDEX messages_chat ON messages(chat_id, id);
+CREATE TABLE attachments (
+    id INTEGER PRIMARY KEY,
+    uuid TEXT NOT NULL UNIQUE,
+    message_id INTEGER NOT NULL REFERENCES messages(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,                       -- 'image' or 'text'
+    name TEXT,
+    mime TEXT,
+    data BLOB,                                -- image bytes (NULL if unavailable)
+    text TEXT,                                -- extracted text for text/pdf files
+    meta TEXT
+);
+CREATE INDEX attachments_msg ON attachments(message_id);
+CREATE TABLE memories (
+    id INTEGER PRIMARY KEY,
+    uuid TEXT NOT NULL UNIQUE,
+    content TEXT NOT NULL,
+    chat_id INTEGER REFERENCES chats(id) ON DELETE CASCADE,  -- NULL = global
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    source TEXT,
+    source_id TEXT,
+    meta TEXT,
+    UNIQUE (source, source_id)
+);
+CREATE TABLE state (key TEXT PRIMARY KEY, value TEXT);
+
+CREATE VIRTUAL TABLE messages_fts USING fts5(content, content='messages', content_rowid='id');
+CREATE TRIGGER messages_ai AFTER INSERT ON messages BEGIN
+    INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
+END;
+CREATE TRIGGER messages_ad AFTER DELETE ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
+END;
+CREATE TRIGGER messages_au AFTER UPDATE OF content ON messages BEGIN
+    INSERT INTO messages_fts(messages_fts, rowid, content) VALUES ('delete', old.id, old.content);
+    INSERT INTO messages_fts(rowid, content) VALUES (new.id, new.content);
+END;
+"""
+
+
+# Each entry upgrades the schema by one version (index 0: version 1 -> 2, ...).
+MIGRATIONS = [
+    """
+    ALTER TABLE chats ADD COLUMN summary TEXT;                 -- summary of older messages
+    ALTER TABLE chats ADD COLUMN summary_upto_id INTEGER NOT NULL DEFAULT 0;  -- last message it covers
+    ALTER TABLE chats ADD COLUMN summary_updated_at REAL;
+    CREATE TABLE memory_suggestions (
+        id INTEGER PRIMARY KEY,
+        chat_id INTEGER REFERENCES chats(id) ON DELETE CASCADE,
+        content TEXT NOT NULL,
+        created_at REAL NOT NULL
+    );
+    """,
+]
+
+
+def new_uuid() -> str:
+    return str(_uuid.uuid4())
+
+
+def _dump(meta) -> str | None:
+    return json.dumps(meta) if meta else None
+
+
+def load_meta(row) -> dict:
+    raw = row["meta"]
+    return json.loads(raw) if raw else {}
+
+
+class DB:
+    def __init__(self, path: Path):
+        path.parent.mkdir(parents=True, exist_ok=True)
+        self.path = path
+        self.con = sqlite3.connect(path, timeout=30)
+        self.con.row_factory = sqlite3.Row
+        self.con.execute("PRAGMA foreign_keys = ON")
+        self.con.execute("PRAGMA journal_mode = WAL")
+        version = self.con.execute("PRAGMA user_version").fetchone()[0]
+        if version == 0:
+            self.con.executescript(SCHEMA)
+            version = 1
+            self.con.execute("PRAGMA user_version = 1")
+        for i, script in enumerate(MIGRATIONS[version - 1:], start=version):
+            self.con.executescript("BEGIN;" + script + f"PRAGMA user_version = {i + 1}; COMMIT;")
+        self.con.commit()
+
+    def close(self):
+        self.con.close()
+
+    # -- helpers -----------------------------------------------------------
+    def _uuid_free(self, table: str, value: str | None) -> str:
+        if value and not self.con.execute(
+            f"SELECT 1 FROM {table} WHERE uuid = ?", (value,)
+        ).fetchone():
+            return value
+        return new_uuid()
+
+    # -- chats -------------------------------------------------------------
+    def create_chat(self, title="", system_prompt=None, *, uuid=None, created_at=None,
+                    updated_at=None, source=None, source_id=None, raw=None) -> int:
+        now = time.time()
+        with self.con:
+            cur = self.con.execute(
+                "INSERT INTO chats (uuid, title, system_prompt, created_at, updated_at,"
+                " source, source_id, raw) VALUES (?,?,?,?,?,?,?,?)",
+                (self._uuid_free("chats", uuid), title, system_prompt,
+                 created_at or now, updated_at or created_at or now, source, source_id, raw),
+            )
+        return cur.lastrowid
+
+    def get_chat(self, chat_id: int):
+        return self.con.execute("SELECT * FROM chats WHERE id = ?", (chat_id,)).fetchone()
+
+    def find_chat_by_source(self, source: str, source_id: str):
+        return self.con.execute(
+            "SELECT * FROM chats WHERE source = ? AND source_id = ?", (source, source_id)
+        ).fetchone()
+
+    def list_chats(self, limit: int | None = None):
+        sql = ("SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.chat_id = c.id) AS n"
+               " FROM chats c ORDER BY c.updated_at DESC")
+        if limit:
+            sql += f" LIMIT {int(limit)}"
+        return self.con.execute(sql).fetchall()
+
+    def find_chats_by_title(self, text: str):
+        return self.con.execute(
+            "SELECT * FROM chats WHERE title LIKE ? ORDER BY updated_at DESC",
+            (f"%{text}%",),
+        ).fetchall()
+
+    def update_chat(self, chat_id: int, **fields):
+        if not fields:
+            return
+        cols = ", ".join(f"{k} = ?" for k in fields)
+        with self.con:
+            self.con.execute(f"UPDATE chats SET {cols} WHERE id = ?", (*fields.values(), chat_id))
+
+    def touch_chat(self, chat_id: int):
+        self.update_chat(chat_id, updated_at=time.time())
+
+    def delete_chat(self, chat_id: int):
+        with self.con:
+            self.con.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
+
+    def message_count(self, chat_id: int) -> int:
+        return self.con.execute(
+            "SELECT COUNT(*) FROM messages WHERE chat_id = ?", (chat_id,)
+        ).fetchone()[0]
+
+    # -- messages ----------------------------------------------------------
+    def add_message(self, chat_id: int, role: str, content: str, *, reasoning=None,
+                    model=None, meta=None, created_at=None, uuid=None, touch=True) -> int:
+        now = time.time()
+        with self.con:
+            cur = self.con.execute(
+                "INSERT INTO messages (uuid, chat_id, role, content, reasoning, model,"
+                " created_at, meta) VALUES (?,?,?,?,?,?,?,?)",
+                (self._uuid_free("messages", uuid), chat_id, role, content, reasoning,
+                 model, created_at or now, _dump(meta)),
+            )
+            if touch:
+                self.con.execute("UPDATE chats SET updated_at = ? WHERE id = ?", (now, chat_id))
+        return cur.lastrowid
+
+    def messages(self, chat_id: int):
+        return self.con.execute(
+            "SELECT * FROM messages WHERE chat_id = ? ORDER BY id", (chat_id,)
+        ).fetchall()
+
+    def delete_message(self, message_id: int):
+        with self.con:
+            self.con.execute("DELETE FROM messages WHERE id = ?", (message_id,))
+
+    # -- attachments -------------------------------------------------------
+    def add_attachment(self, message_id: int, kind: str, name: str, mime: str, *,
+                       data: bytes | None = None, text: str | None = None, meta=None) -> int:
+        with self.con:
+            cur = self.con.execute(
+                "INSERT INTO attachments (uuid, message_id, kind, name, mime, data, text, meta)"
+                " VALUES (?,?,?,?,?,?,?,?)",
+                (new_uuid(), message_id, kind, name, mime, data, text, _dump(meta)),
+            )
+        return cur.lastrowid
+
+    def attachments_for_chat(self, chat_id: int) -> dict[int, list]:
+        rows = self.con.execute(
+            "SELECT a.* FROM attachments a JOIN messages m ON m.id = a.message_id"
+            " WHERE m.chat_id = ? ORDER BY a.id",
+            (chat_id,),
+        ).fetchall()
+        out: dict[int, list] = {}
+        for r in rows:
+            out.setdefault(r["message_id"], []).append(r)
+        return out
+
+    # -- memories ----------------------------------------------------------
+    def memories(self, chat_id: int | None = None, *, all_chats=False):
+        if all_chats:
+            return self.con.execute("SELECT * FROM memories ORDER BY id").fetchall()
+        return self.con.execute(
+            "SELECT * FROM memories WHERE chat_id IS NULL OR chat_id = ? ORDER BY id",
+            (chat_id,),
+        ).fetchall()
+
+    def get_memory(self, memory_id: int):
+        return self.con.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
+
+    def find_memory_by_source(self, source: str, source_id: str):
+        return self.con.execute(
+            "SELECT * FROM memories WHERE source = ? AND source_id = ?", (source, source_id)
+        ).fetchone()
+
+    def add_memory(self, content: str, *, chat_id=None, created_at=None, updated_at=None,
+                   uuid=None, source=None, source_id=None, meta=None) -> int:
+        now = time.time()
+        with self.con:
+            cur = self.con.execute(
+                "INSERT INTO memories (uuid, content, chat_id, created_at, updated_at,"
+                " source, source_id, meta) VALUES (?,?,?,?,?,?,?,?)",
+                (self._uuid_free("memories", uuid), content, chat_id, created_at or now,
+                 updated_at or created_at or now, source, source_id, _dump(meta)),
+            )
+        return cur.lastrowid
+
+    def update_memory(self, memory_id: int, content: str):
+        with self.con:
+            self.con.execute(
+                "UPDATE memories SET content = ?, updated_at = ? WHERE id = ?",
+                (content, time.time(), memory_id),
+            )
+
+    def delete_memory(self, memory_id: int) -> bool:
+        row = self.get_memory(memory_id)
+        if not row:
+            return False
+        with self.con:
+            if row["source"] and row["source_id"]:
+                # Remember deleted imports so re-running an import doesn't bring them back.
+                self.con.execute(
+                    "INSERT OR IGNORE INTO state (key, value) VALUES (?, '')",
+                    (f"deleted_memory:{row['source']}:{row['source_id']}",),
+                )
+            self.con.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
+        return True
+
+    def memory_was_deleted(self, source: str, source_id: str) -> bool:
+        return self.get_state(f"deleted_memory:{source}:{source_id}") is not None
+
+    # -- summaries & memory suggestions ----------------------------------------
+    def set_summary(self, chat_id: int, summary: str | None, upto_id: int):
+        self.update_chat(chat_id, summary=summary or None, summary_upto_id=upto_id if summary else 0,
+                         summary_updated_at=time.time() if summary else None)
+
+    def add_suggestion(self, chat_id: int | None, content: str):
+        with self.con:
+            self.con.execute(
+                "INSERT INTO memory_suggestions (chat_id, content, created_at) VALUES (?,?,?)",
+                (chat_id, content, time.time()),
+            )
+
+    def suggestions(self):
+        return self.con.execute(
+            "SELECT s.*, c.title FROM memory_suggestions s LEFT JOIN chats c ON c.id = s.chat_id"
+            " ORDER BY s.id"
+        ).fetchall()
+
+    def delete_suggestion(self, suggestion_id: int):
+        with self.con:
+            self.con.execute("DELETE FROM memory_suggestions WHERE id = ?", (suggestion_id,))
+
+    def delete_messages(self, chat_id: int):
+        with self.con:
+            self.con.execute("DELETE FROM messages WHERE chat_id = ?", (chat_id,))
+
+    # -- search ------------------------------------------------------------
+    def search(self, text: str, limit: int = 20):
+        query = " ".join('"' + t.replace('"', '""') + '"' for t in text.split())
+        if not query:
+            return []
+        return self.con.execute(
+            "SELECT m.chat_id, c.title, m.role, m.id AS message_id,"
+            " snippet(messages_fts, 0, '[', ']', ' … ', 12) AS snippet"
+            " FROM messages_fts JOIN messages m ON m.id = messages_fts.rowid"
+            " JOIN chats c ON c.id = m.chat_id"
+            " WHERE messages_fts MATCH ? ORDER BY rank LIMIT ?",
+            (query, limit),
+        ).fetchall()
+
+    # -- state -------------------------------------------------------------
+    def get_state(self, key: str, default=None):
+        row = self.con.execute("SELECT value FROM state WHERE key = ?", (key,)).fetchone()
+        return row["value"] if row else default
+
+    def set_state(self, key: str, value):
+        with self.con:
+            self.con.execute(
+                "INSERT INTO state (key, value) VALUES (?, ?)"
+                " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                (key, None if value is None else str(value)),
+            )
+
+    def backup(self, dest: Path):
+        target = sqlite3.connect(dest)
+        try:
+            self.con.backup(target)
+        finally:
+            target.close()

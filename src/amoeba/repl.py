@@ -1,0 +1,933 @@
+"""The interactive chat loop and its /commands."""
+
+from __future__ import annotations
+
+import os
+import re
+import shlex
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from dataclasses import dataclass, field
+from datetime import datetime
+from pathlib import Path
+
+import httpx
+from prompt_toolkit import PromptSession
+from prompt_toolkit import prompt as pt_prompt
+from prompt_toolkit.history import FileHistory
+from prompt_toolkit.formatted_text import FormattedText
+from prompt_toolkit.key_binding import KeyBindings
+from prompt_toolkit.styles import Style
+
+from amoeba import attachments as att
+from amoeba import compaction, exporters
+from amoeba.markdown import Renderer, render
+from amoeba.attachments import AttachError, Attachment
+from amoeba.client import Client, ServerError
+from amoeba.config import Config
+from amoeba.context import Estimator, build, merge_same_role, system_text
+from amoeba.db import DB
+
+TTY = sys.stdout.isatty()
+
+
+def _style(code: str):
+    return lambda s: f"\x1b[{code}m{s}\x1b[0m" if TTY else s
+
+
+dim, bold, red, cyan, green, yellow = (_style(c) for c in ("2", "1", "31", "36", "32", "33"))
+
+AMOEBA_ART = (
+    "     _.--~~-._",
+    "   .'  °   ●  '~-.",
+    "  (   ·    o     _)",
+    "   `-._    _.--~'",
+    "       `~~'",
+)
+
+HELP = """\
+Typing
+  Enter                send             Alt+Enter (or Esc, Enter)  new line
+  pasting multi-line text is safe: it is inserted, not sent
+  @path/to/file        attach a file inline     //text   send a message starting with '/'
+  Ctrl+C               stop a reply / clear the line     Ctrl+D  quit
+
+Chats
+  /new [title]         start a new chat          /list [n]        recent chats
+  /open <id|title>     switch chat               /rename <title>  rename this chat
+  /title               let the model title it    /delete [id]     delete a chat
+  /search <words>      full-text search          /history [n]     show last n messages
+  /system [text|-|none] show/set system prompt ('-' = config default, 'none' = no prompt)
+
+Messages
+  /edit                compose in $EDITOR        /retry           regenerate last reply
+  /undo                remove last exchange (its text comes back to the prompt)
+
+Attachments (sent with your next message)
+  /file <path>...      text, code or PDF files   /image [path]    image file, or clipboard
+  /pending             list pending              /drop            discard pending
+
+Long chats (older messages are folded into a summary once the context is ~85% full)
+  /compact             summarize now             /summary [edit|clear]  show/fix the summary
+  /review              approve memories suggested during compaction
+
+Memories (included in every chat)
+  /remember <text>     save a memory  (/remember -c <text> = this chat only)
+  /memories            list           /memories edit   edit all in $EDITOR
+  /forget <id>...      delete         /distill         model suggests memories, you approve
+
+Other
+  /context [reset]     context usage  ('reset' = send full history again)
+  /export [fmt] [path] export this chat: markdown (default), openwebui, jsonl
+  /info                server and storage info          /help   /quit
+"""
+
+DISTILL_PROMPT = (
+    "Look back over our conversation and list NEW facts about me that would be useful to "
+    "remember in future conversations: lasting preferences, background, ongoing projects, goals. "
+    "Do not repeat anything you were already told to remember. Skip temporary details and "
+    "general knowledge. Write each fact as a short, self-contained sentence on its own line "
+    'starting with "- ". If there is nothing worth remembering, reply with exactly: NONE'
+)
+
+TITLE_PROMPT = (
+    "Reply with only a short title (3 to 6 words) for this conversation so far. "
+    "No quotes, no trailing punctuation."
+)
+
+
+class Quit(Exception):
+    pass
+
+
+@dataclass
+class StreamResult:
+    text: str = ""
+    reasoning: str = ""
+    info: dict = field(default_factory=dict)
+    interrupted: bool = False
+    error: str | None = None
+
+
+class Status:
+    """A transient one-line status (e.g. prompt progress) that disappears on output."""
+
+    def __init__(self):
+        self.shown = False
+
+    def show(self, msg: str):
+        if TTY:
+            sys.stdout.write("\r\x1b[K" + dim(msg))
+            sys.stdout.flush()
+            self.shown = True
+
+    def clear(self):
+        if self.shown:
+            sys.stdout.write("\r\x1b[K")
+            sys.stdout.flush()
+            self.shown = False
+
+
+def _when(ts: float) -> str:
+    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+
+
+def _one_line(text: str, width: int = 70) -> str:
+    text = " ".join(text.split())
+    return text if len(text) <= width else text[: width - 1] + "…"
+
+
+class Repl:
+    def __init__(self, cfg: Config, db: DB, client: Client, chat_id: int):
+        self.cfg, self.db, self.client = cfg, db, client
+        self.chat_id = chat_id
+        self.est = Estimator()
+        self.markdown = cfg.render_markdown and TTY
+        self.pending: list[Attachment] = []
+        self.next_default = ""
+
+        kb = KeyBindings()
+
+        @kb.add("enter")
+        def _submit(event):
+            event.current_buffer.validate_and_handle()
+
+        @kb.add("escape", "enter")
+        def _newline(event):
+            event.current_buffer.insert_text("\n")
+
+        self.session = PromptSession(
+            history=FileHistory(str(cfg.data_dir / "input_history")),
+            key_bindings=kb,
+            multiline=True,
+            # Every line of your input starts with a cyan bar.
+            prompt_continuation=lambda width, line, soft: [("class:arrow", "▌"),
+                                                           ("", " " * (width - 1))],
+            refresh_interval=0.5,   # keeps the background-compaction indicator current
+            # A bold cyan arrow (like the "you" label in /history) marks your messages;
+            # the text itself stays in the normal colour.
+            style=Style.from_dict({"arrow": "ansicyan bold",
+                                   "tags": "ansibrightblack"}),
+        )
+        self.bg: dict | None = None   # background compaction: thread, cancel, status, result
+        self.suggestion_count = len(db.suggestions())
+        self.commands = {
+            "help": self.cmd_help, "h": self.cmd_help, "?": self.cmd_help,
+            "new": self.cmd_new, "list": self.cmd_list, "ls": self.cmd_list,
+            "open": self.cmd_open, "rename": self.cmd_rename, "title": self.cmd_title,
+            "delete": self.cmd_delete, "search": self.cmd_search, "history": self.cmd_history,
+            "system": self.cmd_system, "edit": self.cmd_edit, "retry": self.cmd_retry,
+            "undo": self.cmd_undo, "file": self.cmd_file, "image": self.cmd_image,
+            "pending": self.cmd_pending, "drop": self.cmd_drop,
+            "remember": self.cmd_remember, "memories": self.cmd_memories,
+            "forget": self.cmd_forget, "distill": self.cmd_distill,
+            "compact": self.cmd_compact, "summary": self.cmd_summary, "review": self.cmd_review,
+            "context": self.cmd_context, "export": self.cmd_export, "info": self.cmd_info,
+            "quit": self.cmd_quit, "exit": self.cmd_quit, "q": self.cmd_quit,
+        }
+
+    # -- main loop ---------------------------------------------------------
+    def run(self):
+        self.banner()
+        while True:
+            try:
+                text = self.session.prompt(self.prompt_message, default=self.next_default)
+            except KeyboardInterrupt:
+                self.next_default = ""
+                continue
+            except EOFError:
+                break
+            self.next_default = ""
+            self.report_background()
+            stripped = text.strip()
+            if not stripped and not self.pending:
+                continue
+            if stripped.lower() in ("exit", "quit") and not self.pending:
+                break
+            print()   # one blank line between the prompt and the response, and after it
+            try:
+                if stripped.startswith("/") and not stripped.startswith("//"):
+                    self.dispatch(stripped)
+                else:
+                    self.send(stripped[1:] if stripped.startswith("//") else text.rstrip())
+            except Quit:
+                break
+            except KeyboardInterrupt:
+                print()
+            print()
+        if self.bg and self.bg["thread"].is_alive():
+            self.bg["cancel"].set()
+            self.bg["thread"].join(timeout=5)
+        self.cleanup_empty()
+
+    def prompt_message(self) -> FormattedText:
+        tags = []
+        if self.bg:
+            tags.append(self.bg["status"] if self.bg["thread"].is_alive() else "compaction finished")
+        if self.suggestion_count:
+            tags.append(f"{self.suggestion_count} memory suggestion{'s' * (self.suggestion_count > 1)}: /review")
+        if self.pending:
+            tags.append(f"{len(self.pending)} attached")
+        return FormattedText([("class:arrow", "▌ "), ("class:tags", "".join(f"[{t}] " for t in tags)),
+                              ("class:arrow", "› ")])
+
+    # Commands that only read and can run while a compaction works in the background.
+    SAFE_DURING_BACKGROUND = {"help", "h", "?", "list", "ls", "search", "history", "memories",
+                              "pending", "drop", "file", "image", "info", "review", "remember",
+                              "forget"}
+
+    def dispatch(self, line: str):
+        m = re.match(r"/(\S+)\s*(.*)", line, re.S)
+        name, arg = m.group(1).lower(), m.group(2).strip()
+        handler = self.commands.get(name)
+        if not handler:
+            print(red(f"unknown command /{name}") + dim("  (/help lists commands; start with // to send a message beginning with '/')"))
+            return
+        if name not in self.SAFE_DURING_BACKGROUND and not (name == "summary" and not arg) \
+                and name not in ("quit", "exit", "q"):
+            if not self.wait_background():
+                return
+        handler(arg)
+
+    # -- background compaction -------------------------------------------------
+    def start_background(self, chat_id: int, reason: str):
+        cancel = threading.Event()
+        state = {"chat_id": chat_id, "cancel": cancel, "status": "compacting…",
+                 "result": None, "reason": reason}
+        n_ctx = self.client.n_ctx()
+
+        def set_status(text: str):
+            state["status"] = text
+
+        def work():
+            db, client = DB(self.cfg.db_path), Client(self.cfg)
+            try:
+                res = compaction.run(self.cfg, db, client, chat_id, self.est, n_ctx,
+                                     progress=set_status, cancel=cancel)
+                state["result"] = res
+                if res.ok and not cancel.is_set():
+                    set_status("preparing next turn…")
+                    compaction.warm_cache(self.cfg, db, client, chat_id, self.est, n_ctx,
+                                          progress=set_status, cancel=cancel)
+            except Exception as e:  # never let a background failure kill the chat
+                state["result"] = compaction.Result(False, f"compaction failed: {e}")
+            finally:
+                client.close()
+                db.close()
+
+        state["thread"] = threading.Thread(target=work, daemon=True)
+        self.bg = state
+        state["thread"].start()
+        print(dim(f"[{reason}: compacting in the background. Keep reading or typing; "
+                  "your next message waits for it if it isn't done]"))
+
+    def wait_background(self) -> bool:
+        """Block until the background compaction is done. False if the user gave up waiting."""
+        if not self.bg or not self.bg["thread"].is_alive():
+            self.report_background()
+            return True
+        status = Status()
+        try:
+            while self.bg["thread"].is_alive():
+                status.show(f"waiting for compaction: {self.bg['status']}  (Ctrl+C to cancel it)")
+                self.bg["thread"].join(0.5)
+        except KeyboardInterrupt:
+            self.bg["cancel"].set()
+            status.show("cancelling compaction…")
+            self.bg["thread"].join()
+        finally:
+            status.clear()
+        self.report_background()
+        return True
+
+    def report_background(self):
+        if not self.bg or self.bg["thread"].is_alive():
+            return
+        res, chat_id = self.bg["result"], self.bg["chat_id"]
+        self.bg = None
+        if res is None:
+            return
+        where = "" if chat_id == self.chat_id else f" (chat #{chat_id})"
+        if res.ok:
+            print(dim(f"[compacted{where}: the oldest {res.summarized} messages are now sent as a summary;"
+                      " /summary to read it]"))
+        else:
+            print(yellow(f"! {res.message}{where}"))
+        self.suggestion_count = len(self.db.suggestions())
+        if res.suggestions:
+            print(dim(f"[{len(res.suggestions)} new memory suggestions: /review]"))
+
+    # -- display -----------------------------------------------------------
+    def banner(self):
+        for i, line in enumerate(AMOEBA_ART):
+            print(green(line) + ("   " + bold("amoeba") if i == 2 else ""))
+        print()
+        self.client.props()
+        if self.client.props_error:
+            print(red(f"! {self.client.props_error}"))
+        else:
+            vision = {True: "yes", False: "no", None: "?"}[self.client.vision()]
+            limit = (f" (amoeba uses {self.cfg.context_limit:,})"
+                     if self.cfg.context_limit and self.cfg.context_limit < self.client.n_ctx() else "")
+            print(dim(f"{self.client.model_name() or 'model'} · server context {self.client.n_ctx():,}{limit}"
+                      f" · vision {vision} · {self.cfg.server_url}"))
+        self.show_chat(last=2)
+        print()
+        print(dim("Enter sends · Alt+Enter new line · /help for commands"))
+
+    def show_chat(self, last: int = 2):
+        chat = self.db.get_chat(self.chat_id)
+        msgs = self.db.messages(self.chat_id)
+        print(bold(f"#{chat['id']} {chat['title'] or '(new chat)'}") + dim(f" · {len(msgs)} messages"))
+        if last and msgs:
+            if len(msgs) > last:
+                print(dim(f"  … {len(msgs) - last} earlier messages (/history to see more)"))
+            # Earlier preview messages are shortened; the latest one is always shown in full.
+            for block, truncate in ((msgs[-last:-1], 1500), (msgs[-1:], None)):
+                if block:
+                    print()
+                    self.print_messages(block, truncate=truncate)
+
+    def print_messages(self, msgs, truncate: int | None = None):
+        atts = self.db.attachments_for_chat(self.chat_id)
+        for i, m in enumerate(msgs):
+            if i:
+                print()
+            label = cyan("you") if m["role"] == "user" else green("ai")
+            print(f"{label} {dim(_when(m['created_at']))}")
+            for a in atts.get(m["id"], []):
+                print(dim(f"  [attached: {a['name']}{'' if a['data'] or a['text'] else ' (missing)'}]"))
+            content, more = m["content"], ""
+            if truncate and len(content) > truncate:
+                content, more = content[:truncate], dim(f" …[{len(content) - truncate:,} more chars]")
+            if m["role"] == "assistant" and self.markdown:
+                content = render(content)
+            print(content + more)
+
+    # -- talking to the model ----------------------------------------------
+    def stream(self, messages: list[dict], show: bool = True, **extra) -> StreamResult:
+        res = StreamResult()
+        status = Status()
+        text, reasoning = [], []
+        in_reasoning = False
+        wrote = False
+        md = Renderer() if self.markdown else None
+        status.show("waiting for server…")
+        try:
+            for kind, val in self.client.stream_chat(messages, **extra):
+                if kind == "progress":
+                    total, done, cache = val.get("total", 0), val.get("processed", 0), val.get("cache", 0)
+                    status.show(f"processing prompt {done:,}/{total:,} tokens"
+                                + (f" ({cache:,} cached)" if cache else ""))
+                elif kind == "reasoning":
+                    reasoning.append(val)
+                    if show and self.cfg.show_reasoning:
+                        status.clear()
+                        sys.stdout.write(dim(val))
+                        sys.stdout.flush()
+                        in_reasoning = wrote = True
+                    else:
+                        status.show("thinking…")
+                elif kind == "content":
+                    text.append(val)
+                    if show:
+                        status.clear()
+                        if in_reasoning:
+                            sys.stdout.write("\n\n")
+                            in_reasoning = False
+                        sys.stdout.write(md.feed(val) if md else val)
+                        sys.stdout.flush()
+                        wrote = True
+                    else:
+                        status.show(f"generating… {len(''.join(text)):,} chars")
+                elif kind == "done":
+                    res.info = val
+        except KeyboardInterrupt:
+            res.interrupted = True
+        except (httpx.HTTPError, ServerError) as e:
+            res.error = str(e) or e.__class__.__name__
+        finally:
+            status.clear()
+            if md and wrote:
+                sys.stdout.write(md.finish())   # closes any open style, even after Ctrl+C
+        if wrote:
+            sys.stdout.write("\n")
+        if res.interrupted:
+            print(dim("[stopped]"))
+        if res.error:
+            print(red(f"! {res.error}"))
+        res.text, res.reasoning = "".join(text), "".join(reasoning)
+        return res
+
+    def context(self):
+        built = build(self.cfg, self.db, self.chat_id, self.client.n_ctx(), self.est)
+        if built.dropped_now:
+            later = (" they will be added to the summary after this reply;" if self.cfg.auto_compact
+                     else " /compact adds them to the summary;")
+            print(dim(f"[context full: {built.dropped_now} older messages had to be left out of this turn;"
+                      f"{later} this turn reprocesses the whole prompt]"))
+        for note in built.notes:
+            print(yellow(f"! {note}"))
+        return built
+
+    def generate(self):
+        built = self.context()
+        res = self.stream(built.messages)
+        if res.text or res.reasoning:
+            meta = {"timings": res.info.get("timings"), "usage": res.info.get("usage"),
+                    "finish_reason": res.info.get("finish_reason"), "interrupted": res.interrupted}
+            self.db.add_message(self.chat_id, "assistant", res.text, reasoning=res.reasoning or None,
+                                model=self.client.model_name() or None,
+                                meta={k: v for k, v in meta.items() if v})
+        elif res.error:
+            print(dim("your message is saved; /retry to try again"))
+        t = res.info.get("timings") or {}
+        if t:
+            actual = (t.get("prompt_n") or 0) + (t.get("cache_n") or 0)
+            self.est.calibrate(built.chars, built.images, actual)
+            if self.cfg.show_stats:
+                print(dim(f"[prompt {t.get('prompt_n', 0):,} new + {t.get('cache_n', 0):,} cached tok"
+                          f" in {(t.get('prompt_ms') or 0) / 1000:.1f}s · reply {t.get('predicted_n', 0):,} tok"
+                          f" at {t.get('predicted_per_second') or 0:.1f} tok/s]"))
+        if res.text and not res.error:
+            used = ((t.get("prompt_n") or 0) + (t.get("cache_n") or 0) + (t.get("predicted_n") or 0)
+                    if t else built.est_tokens + self.est.tokens(res.text))
+            self.maybe_compact(built, used)
+
+    def maybe_compact(self, built, used_tokens: int):
+        """Start a background compaction when the context is nearly full (or has a gap)."""
+        if not self.cfg.auto_compact or (self.bg and self.bg["thread"].is_alive()):
+            return
+        if built.gap:
+            self.start_background(self.chat_id, f"{built.gap} older messages aren't in the summary yet")
+        elif used_tokens >= built.budget * self.cfg.compact_at:
+            pct = round(100 * used_tokens / built.budget)
+            self.start_background(self.chat_id, f"context {pct}% full")
+
+    def ask_side_question(self, instruction: str, **extra) -> StreamResult:
+        """Ask about the chat without saving anything. Reuses the cached prompt prefix."""
+        built = self.context()
+        msgs = merge_same_role(built.messages + [{"role": "user", "content": instruction}])
+        return self.stream(msgs, show=False, **extra)
+
+    def send(self, text: str):
+        inline: list[Attachment] = []
+
+        def attach_inline(match):
+            path = match.group(1)
+            if os.path.isfile(os.path.expanduser(path)):
+                try:
+                    inline.append(att.from_path(path))
+                    print(dim(f"[attached {inline[-1].describe()}]"))
+                    return os.path.basename(path)
+                except AttachError as e:
+                    print(red(f"! {e}"))
+            return match.group(0)
+
+        text = re.sub(r"(?<!\S)@(\S+)", attach_inline, text)
+        attachments = self.pending + inline
+        if any(a.kind == "image" for a in attachments) and self.client.vision() is False:
+            print(yellow("! the server reports no vision support; the image will probably be ignored"))
+        mid = self.db.add_message(self.chat_id, "user", text)
+        for a in attachments:
+            self.db.add_attachment(mid, a.kind, a.name, a.mime, data=a.data, text=a.text)
+        self.pending = []
+        chat = self.db.get_chat(self.chat_id)
+        if not chat["title"]:
+            first = next((ln for ln in text.splitlines() if ln.strip()), "")
+            title = _one_line(first, 60) or (attachments[0].name if attachments else "")
+            self.db.update_chat(self.chat_id, title=title)
+        self.db.set_state("last_chat_id", self.chat_id)
+        self.generate()
+
+    # -- chat commands -------------------------------------------------------
+    def cmd_help(self, arg):
+        print(HELP.rstrip())
+
+    def cleanup_empty(self):
+        """Drop the current chat if it was never used, so /new and quitting don't leave clutter."""
+        chat = self.db.get_chat(self.chat_id)
+        if (chat and not chat["title"] and chat["system_prompt"] is None
+                and not self.db.message_count(self.chat_id)
+                and not any(m["chat_id"] == self.chat_id for m in self.db.memories(self.chat_id))):
+            self.db.delete_chat(self.chat_id)
+
+    def switch(self, chat_id: int):
+        if chat_id != self.chat_id:
+            self.cleanup_empty()
+        self.chat_id = chat_id
+        self.db.set_state("last_chat_id", chat_id)
+        self.show_chat(last=2)
+
+    def cmd_new(self, arg):
+        self.switch(self.db.create_chat(arg))
+
+    def cmd_list(self, arg):
+        rows = self.db.list_chats(int(arg) if arg.isdigit() else 20)
+        if not rows:
+            print(dim("no chats yet"))
+        for c in rows:
+            mark = "*" if c["id"] == self.chat_id else " "
+            print(f"{mark} #{c['id']:<4} {dim(_when(c['updated_at']))} {c['n']:>4} msgs  "
+                  f"{c['title'] or '(untitled)'}")
+
+    def resolve_chat(self, arg: str):
+        arg = arg.strip().lstrip("#")
+        if arg.isdigit():
+            chat = self.db.get_chat(int(arg))
+            if not chat:
+                print(red(f"no chat #{arg}"))
+            return chat
+        matches = self.db.find_chats_by_title(arg)
+        if len(matches) == 1:
+            return matches[0]
+        if not matches:
+            print(red(f"no chat title contains {arg!r}"))
+        else:
+            print(dim("several chats match, use the number:"))
+            for c in matches[:15]:
+                print(f"  #{c['id']:<4} {c['title']}")
+        return None
+
+    def cmd_open(self, arg):
+        if not arg:
+            return self.cmd_list("")
+        chat = self.resolve_chat(arg)
+        if chat:
+            self.switch(chat["id"])
+
+    def cmd_rename(self, arg):
+        if not arg:
+            print(dim("usage: /rename <new title>"))
+            return
+        self.db.update_chat(self.chat_id, title=arg)
+        print(dim(f"renamed to {arg!r}"))
+
+    def cmd_title(self, arg):
+        if arg:
+            return self.cmd_rename(arg)
+        if not self.db.message_count(self.chat_id):
+            print(dim("nothing to title yet"))
+            return
+        res = self.ask_side_question(TITLE_PROMPT, max_tokens=32)
+        title = next((ln for ln in res.text.splitlines() if ln.strip()), "").strip(" \"'*#`.")
+        if title:
+            self.db.update_chat(self.chat_id, title=title[:80])
+            print(dim(f"titled {title[:80]!r}"))
+
+    def cmd_delete(self, arg):
+        chat = self.resolve_chat(arg) if arg else self.db.get_chat(self.chat_id)
+        if not chat:
+            return
+        n = self.db.message_count(chat["id"])
+        answer = input(f"Delete #{chat['id']} {chat['title'] or '(untitled)'!r} and its {n} messages? [y/N] ")
+        if answer.strip().lower() not in ("y", "yes"):
+            return
+        self.db.delete_chat(chat["id"])
+        print(dim("deleted"))
+        if chat["id"] == self.chat_id:
+            self.chat_id = self.db.create_chat()
+            self.db.set_state("last_chat_id", self.chat_id)
+            self.show_chat()
+
+    def cmd_search(self, arg):
+        if not arg:
+            print(dim("usage: /search <words>"))
+            return
+        rows = self.db.search(arg)
+        if not rows:
+            print(dim("no matches"))
+        for r in rows:
+            print(f"#{r['chat_id']:<4} {bold(_one_line(r['title'] or '(untitled)', 40))} "
+                  f"{dim(r['role'] + ':')} {_one_line(r['snippet'], 90)}")
+
+    def cmd_history(self, arg):
+        msgs = self.db.messages(self.chat_id)
+        n = int(arg) if arg.isdigit() else 10
+        self.print_messages(msgs[-n:])
+
+    def cmd_system(self, arg):
+        chat = self.db.get_chat(self.chat_id)
+        if not arg:
+            if chat["system_prompt"] is None:
+                print(dim("using config default:"), self.cfg.system_prompt or dim("(none)"))
+            else:
+                print(chat["system_prompt"] or dim("(none)"))
+            return
+        value = None if arg == "-" else ("" if arg == "none" else arg)
+        self.db.update_chat(self.chat_id, system_prompt=value)
+        print(dim("system prompt updated (the next reply reprocesses the full prompt)"))
+
+    def editor(self, initial: str = "", suffix: str = ".md") -> str | None:
+        editor = self.cfg.editor or os.environ.get("VISUAL") or os.environ.get("EDITOR")
+        if not editor:
+            editor = next((e for e in ("nano", "vim", "vi") if subprocess.run(
+                ["which", e], capture_output=True).returncode == 0), "vi")
+        with tempfile.NamedTemporaryFile("w+", suffix=suffix, delete=False) as f:
+            f.write(initial)
+            path = f.name
+        try:
+            if subprocess.run([*shlex.split(editor), path]).returncode != 0:
+                print(red("! editor exited with an error; nothing changed"))
+                return None
+            return Path(path).read_text()
+        finally:
+            os.unlink(path)
+
+    def cmd_edit(self, arg):
+        text = self.editor(arg)
+        if text and text.strip():
+            print(cyan("you ") + dim(f"({len(text):,} chars from editor)"))
+            self.send(text.rstrip())
+
+    def cmd_retry(self, arg):
+        msgs = self.db.messages(self.chat_id)
+        if msgs and msgs[-1]["role"] == "assistant":
+            self.db.delete_message(msgs[-1]["id"])
+            msgs = msgs[:-1]
+        if not msgs or msgs[-1]["role"] != "user":
+            print(dim("nothing to retry"))
+            return
+        self.generate()
+
+    def cmd_undo(self, arg):
+        msgs = self.db.messages(self.chat_id)
+        if not msgs:
+            print(dim("nothing to undo"))
+            return
+        atts = self.db.attachments_for_chat(self.chat_id)
+        if msgs[-1]["role"] == "assistant":
+            self.db.delete_message(msgs.pop()["id"])
+        if msgs and msgs[-1]["role"] == "user":
+            last = msgs.pop()
+            for a in atts.get(last["id"], []):
+                if a["data"] or a["text"]:
+                    self.pending.append(Attachment(a["kind"], a["name"], a["mime"], a["data"], a["text"]))
+            self.db.delete_message(last["id"])
+            self.next_default = last["content"]
+        print(dim("removed the last exchange; your message is back in the prompt"))
+
+    # -- attachments ---------------------------------------------------------
+    def _add_pending(self, a: Attachment):
+        if a.kind == "image" and self.client.vision() is False:
+            print(yellow("! the server reports no vision support"))
+        self.pending.append(a)
+        print(dim(f"[attached {a.describe()} — sent with your next message]"))
+
+    def cmd_file(self, arg):
+        if not arg:
+            print(dim("usage: /file <path> [path...]"))
+            return
+        for path in shlex.split(arg):
+            try:
+                self._add_pending(att.from_path(path))
+            except AttachError as e:
+                print(red(f"! {e}"))
+
+    def cmd_image(self, arg):
+        try:
+            if not arg:
+                self._add_pending(att.from_clipboard())
+                return
+            for path in shlex.split(arg):
+                a = att.from_path(path)
+                if a.kind != "image":
+                    print(red(f"! {path} is not an image (use /file for documents)"))
+                    continue
+                self._add_pending(a)
+        except AttachError as e:
+            print(red(f"! {e}"))
+
+    def cmd_pending(self, arg):
+        if not self.pending:
+            print(dim("no pending attachments"))
+        for i, a in enumerate(self.pending, 1):
+            print(f"  {i}. {a.describe()}")
+
+    def cmd_drop(self, arg):
+        self.pending = []
+        print(dim("pending attachments discarded"))
+
+    # -- memories --------------------------------------------------------------
+    def cmd_remember(self, arg):
+        chat_only = arg.startswith("-c ")
+        content = arg[3:].strip() if chat_only else arg
+        if not content:
+            print(dim("usage: /remember <text>   or   /remember -c <text> (this chat only)"))
+            return
+        mid = self.db.add_memory(content, chat_id=self.chat_id if chat_only else None)
+        print(dim(f"remembered (#{mid}{', this chat only' if chat_only else ''})"))
+
+    def cmd_memories(self, arg):
+        if arg == "edit":
+            return self.edit_memories()
+        mems = self.db.memories(self.chat_id)
+        if not mems:
+            print(dim("no memories yet (/remember <text>)"))
+        for m in mems:
+            scope = dim(" (this chat)") if m["chat_id"] else ""
+            body = m["content"].strip().replace("\n", "\n      ")
+            label = bold(f"#{m['id']:<3}")
+            print(f"{label}{scope} {body}")
+
+    def edit_memories(self):
+        mems = self.db.memories(self.chat_id)
+        lines = ["# Each memory starts with a line '=== <id>'. Add new ones under '=== new'.",
+                 "# Append ' chat' to the marker to scope a new memory to this chat only.",
+                 "# Delete a block to forget that memory. These header lines are ignored.", ""]
+        for m in mems:
+            lines += [f"=== {m['id']}{' chat' if m['chat_id'] else ''}", m["content"].strip(), ""]
+        lines += ["=== new", ""]
+        text = self.editor("\n".join(lines))
+        if text is None:
+            return
+        blocks: list[tuple[str, bool, list[str]]] = []
+        for line in text.splitlines():
+            marker = re.match(r"^===\s+(\S+)(\s+chat)?\s*$", line)
+            if marker:
+                blocks.append((marker.group(1), bool(marker.group(2)), []))
+            elif blocks:
+                blocks[-1][2].append(line)
+        existing = {m["id"]: m for m in mems}
+        seen, added, changed = set(), 0, 0
+        for key, chat_only, body in blocks:
+            content = "\n".join(body).strip()
+            if key.isdigit() and int(key) in existing:
+                seen.add(int(key))
+                if content and content != existing[int(key)]["content"].strip():
+                    self.db.update_memory(int(key), content)
+                    changed += 1
+                elif not content:
+                    seen.discard(int(key))
+            elif content:
+                self.db.add_memory(content, chat_id=self.chat_id if chat_only else None)
+                added += 1
+        removed = [i for i in existing if i not in seen]
+        if removed:
+            answer = input(f"Forget {len(removed)} memories ({', '.join(f'#{i}' for i in removed)})? [y/N] ")
+            if answer.strip().lower() in ("y", "yes"):
+                for i in removed:
+                    self.db.delete_memory(i)
+            else:
+                removed = []
+        print(dim(f"memories: {added} added, {changed} changed, {len(removed)} forgotten"))
+
+    def cmd_forget(self, arg):
+        ids = [int(x.lstrip("#")) for x in arg.replace(",", " ").split() if x.lstrip("#").isdigit()]
+        if not ids:
+            print(dim("usage: /forget <id> [id...]   (see /memories)"))
+        for i in ids:
+            print(dim(f"forgot #{i}") if self.db.delete_memory(i) else red(f"no memory #{i}"))
+
+    def cmd_distill(self, arg):
+        if not self.db.message_count(self.chat_id):
+            print(dim("nothing to distill yet"))
+            return
+        res = self.ask_side_question(DISTILL_PROMPT)
+        if res.error or res.interrupted:
+            return
+        facts = [ln.strip()[2:].strip() for ln in res.text.splitlines()
+                 if ln.strip().startswith(("- ", "* "))]
+        if not facts:
+            print(dim("no new memories suggested"))
+            return
+        print(dim("Suggested memories: [y]es  [n]o  [e]dit  [q]uit"))
+        saved = 0
+        for fact in facts:
+            print(f"  {fact}")
+            answer = input("  save? [y/n/e/q] ").strip().lower()
+            if answer == "q":
+                break
+            if answer == "e":
+                fact = pt_prompt("  edit: ", default=fact).strip()
+                answer = "y" if fact else "n"
+            if answer in ("y", "yes"):
+                self.db.add_memory(fact)
+                saved += 1
+        print(dim(f"saved {saved} memories"))
+
+    # -- misc ------------------------------------------------------------------
+    def cmd_context(self, arg):
+        if arg == "reset":
+            self.db.update_chat(self.chat_id, context_start_id=0)
+            print(dim("the full history will be sent again (trimmed, and compacted if needed, when it doesn't fit)"))
+            return
+        built = build(self.cfg, self.db, self.chat_id, self.client.n_ctx(), self.est)
+        chat = self.db.get_chat(self.chat_id)
+        sys_len = len(system_text(self.cfg, chat, self.db.memories(self.chat_id)))
+        pct = round(100 * built.est_tokens / built.budget)
+        print(f"~{built.est_tokens:,} of {built.budget:,} tokens ({pct}%; {built.reserve:,} more reserved for the reply)")
+        print(dim(f"system prompt + memories + summary: {sys_len:,} chars · messages sent word for word:"
+                  f" {self.db.message_count(self.chat_id) - built.hidden} · older messages: {built.hidden}"
+                  + (f", {built.gap} of them not in the summary" if built.gap else
+                     (" (all covered by the summary)" if built.hidden else ""))))
+        if self.cfg.auto_compact:
+            print(dim(f"auto-compaction at {round(self.cfg.compact_at * 100)}% · estimate"
+                      f" {self.est.chars_per_token:.1f} chars/token"))
+
+    # -- summary / compaction ---------------------------------------------------
+    def cmd_compact(self, arg):
+        if not self.db.message_count(self.chat_id):
+            print(dim("nothing to compact yet"))
+            return
+        self.start_background(self.chat_id, "/compact")
+
+    def _summary_coverage(self, chat) -> tuple[int, int]:
+        msgs = self.db.messages(self.chat_id)
+        upto = chat["summary_upto_id"] or 0
+        return sum(1 for m in msgs if m["id"] <= upto), len(msgs)
+
+    def cmd_summary(self, arg):
+        chat = self.db.get_chat(self.chat_id)
+        if arg == "edit":
+            text = self.editor(chat["summary"] or "")
+            if text is None:
+                return
+            if not text.strip():
+                print(dim("empty summary; nothing changed (use /summary clear to remove it)"))
+                return
+            upto = chat["summary_upto_id"]
+            if not chat["summary"]:
+                built = build(self.cfg, self.db, self.chat_id, self.client.n_ctx(), self.est)
+                msgs = self.db.messages(self.chat_id)
+                upto = msgs[built.hidden - 1]["id"] if built.hidden else 0
+            self.db.set_summary(self.chat_id, text.strip(), upto)
+            print(dim("summary saved (the next reply reprocesses the prompt once)"))
+            return
+        if arg == "clear":
+            if not chat["summary"]:
+                print(dim("no summary to clear"))
+                return
+            if input("Remove this chat's summary? Older messages it covered will be summarized"
+                     " again at the next compaction. [y/N] ").strip().lower() in ("y", "yes"):
+                self.db.set_summary(self.chat_id, None, 0)
+                print(dim("summary removed"))
+            return
+        if not chat["summary"]:
+            print(dim("no summary yet: one is written automatically when the chat nears the context"
+                      " limit, or now with /compact"))
+            return
+        covered, total = self._summary_coverage(chat)
+        when = _when(chat["summary_updated_at"]) if chat["summary_updated_at"] else "?"
+        print(dim(f"Summary covering the first {covered} of {total} messages (updated {when};"
+                  " /summary edit to correct it):"))
+        print()
+        print(render(chat["summary"]) if self.markdown else chat["summary"])
+
+    def cmd_review(self, arg):
+        rows = self.db.suggestions()
+        if not rows:
+            print(dim("no memory suggestions"))
+            return
+        print(dim("Memory suggestions: [g]lobal (all chats) · [c]hat only · [e]dit · [n]o (discard)"
+                  " · [s]kip for now · [q]uit"))
+        for r in rows:
+            content = r["content"]
+            source = f"  (from #{r['chat_id']} {r['title']})" if r["chat_id"] else ""
+            print(f"  {content}" + dim(source))
+            while True:
+                answer = input("  [g/c/e/n/s/q] ").strip().lower()
+                if answer == "e":
+                    content = pt_prompt("  edit: ", default=content).strip() or content
+                    continue
+                if answer in ("g", "c", "n", "s", "q"):
+                    break
+            if answer == "q":
+                break
+            if answer in ("g", "c"):
+                self.db.add_memory(content, chat_id=r["chat_id"] if answer == "c" else None)
+            if answer in ("g", "c", "n"):
+                self.db.delete_suggestion(r["id"])
+        self.suggestion_count = len(self.db.suggestions())
+        print(dim(f"{self.suggestion_count} suggestions left"))
+
+    def cmd_export(self, arg):
+        parts = shlex.split(arg)
+        fmt = parts[0] if parts else "markdown"
+        if fmt not in exporters.FORMATS:
+            print(red(f"! format must be one of: {', '.join(exporters.FORMATS)}"))
+            return
+        default = {"markdown": ".", "openwebui": f"chat-{self.chat_id}-openwebui.json",
+                   "jsonl": f"chat-{self.chat_id}.jsonl"}[fmt]
+        out = Path(parts[1] if len(parts) > 1 else default).expanduser()
+        getattr(exporters, f"export_{fmt}")(self.db, [self.chat_id], out)
+        print(dim(f"exported to {out.resolve()}"))
+
+    def cmd_info(self, arg):
+        self.client.props(refresh=True)
+        print(f"server   {self.cfg.server_url}"
+              + (red(f"  ! {self.client.props_error}") if self.client.props_error else ""))
+        if not self.client.props_error:
+            print(f"model    {self.client.model_name()}")
+            print(f"context  {self.client.n_ctx():,} tokens"
+                  + (f" (limited to {self.cfg.context_limit:,} by config)" if self.cfg.context_limit else ""))
+            print(f"vision   {self.client.vision()}")
+        print(f"config   {self.cfg.path}{'' if self.cfg.path.exists() else ' (not created; run: amoeba config)'}")
+        print(f"database {self.cfg.db_path}")
+        print(f"chat     #{self.chat_id}")
+
+    def cmd_quit(self, arg):
+        raise Quit

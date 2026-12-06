@@ -1,0 +1,120 @@
+"""Loading files, PDFs and images (from disk or clipboard) as attachments."""
+
+from __future__ import annotations
+
+import base64
+import io
+import mimetypes
+import os
+import shutil
+import subprocess
+from dataclasses import dataclass
+from pathlib import Path
+
+MAX_FILE_BYTES = 50 * 1024 * 1024
+
+
+class AttachError(Exception):
+    pass
+
+
+@dataclass
+class Attachment:
+    kind: str            # 'image' or 'text'
+    name: str
+    mime: str
+    data: bytes | None = None
+    text: str | None = None
+
+    def describe(self) -> str:
+        if self.kind == "image":
+            return f"{self.name} (image, {len(self.data or b'') // 1024} KB)"
+        return f"{self.name} ({len(self.text or ''):,} chars)"
+
+
+def sniff_image(data: bytes) -> str | None:
+    if data.startswith(b"\x89PNG\r\n\x1a\n"):
+        return "image/png"
+    if data.startswith(b"\xff\xd8\xff"):
+        return "image/jpeg"
+    if data[:6] in (b"GIF87a", b"GIF89a"):
+        return "image/gif"
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "image/webp"
+    if data.startswith(b"BM"):
+        return "image/bmp"
+    return None
+
+
+def pdf_text(data: bytes) -> str:
+    from pypdf import PdfReader
+
+    reader = PdfReader(io.BytesIO(data))
+    pages = []
+    for i, page in enumerate(reader.pages, 1):
+        text = (page.extract_text() or "").strip()
+        if text:
+            pages.append(f"--- page {i} ---\n{text}")
+    if not pages:
+        raise AttachError("no extractable text in PDF (scanned PDFs need OCR first)")
+    return "\n\n".join(pages)
+
+
+def from_bytes(name: str, data: bytes, mime_hint: str | None = None) -> Attachment:
+    image_mime = sniff_image(data)
+    if image_mime:
+        return Attachment("image", name, image_mime, data=data)
+    if data.startswith(b"%PDF-") or name.lower().endswith(".pdf"):
+        try:
+            return Attachment("text", name, "application/pdf", text=pdf_text(data))
+        except AttachError:
+            raise
+        except Exception as e:  # pypdf raises many exception types
+            raise AttachError(f"could not read PDF: {e}") from e
+    if b"\x00" in data[:8192]:
+        raise AttachError(f"{name} looks like a binary file; only text, PDF and images are supported")
+    text = data.decode("utf-8", errors="replace")
+    mime = mime_hint or mimetypes.guess_type(name)[0] or "text/plain"
+    return Attachment("text", name, mime, text=text)
+
+
+def from_path(path: str) -> Attachment:
+    p = Path(os.path.expanduser(path))
+    if not p.is_file():
+        raise AttachError(f"no such file: {path}")
+    if p.stat().st_size > MAX_FILE_BYTES:
+        raise AttachError(f"{path} is larger than {MAX_FILE_BYTES // (1024 * 1024)} MB")
+    return from_bytes(p.name, p.read_bytes())
+
+
+def from_clipboard() -> Attachment:
+    """Grab an image from the clipboard via wl-paste (Wayland) or xclip (X11)."""
+    commands = []
+    if os.environ.get("WAYLAND_DISPLAY") and shutil.which("wl-paste"):
+        commands.append(["wl-paste", "--no-newline", "--type", "image/png"])
+    if shutil.which("xclip"):
+        commands.append(["xclip", "-selection", "clipboard", "-t", "image/png", "-o"])
+    if not commands:
+        raise AttachError("clipboard images need wl-clipboard (Wayland) or xclip (X11)")
+    for cmd in commands:
+        try:
+            out = subprocess.run(cmd, capture_output=True, timeout=5).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            continue
+        mime = sniff_image(out)
+        if mime:
+            return Attachment("image", "clipboard" + (mimetypes.guess_extension(mime) or ".png"),
+                              mime, data=out)
+    raise AttachError("no image found on the clipboard")
+
+
+def data_url(mime: str, data: bytes) -> str:
+    return f"data:{mime};base64,{base64.b64encode(data).decode('ascii')}"
+
+
+def render_text(name: str, text: str) -> str:
+    """How a text attachment is shown to the model (and inlined in exports)."""
+    fence = "```"
+    while fence in text:
+        fence += "`"
+    return f"[Attached file: {name}]\n{fence}\n{text}\n{fence}"
