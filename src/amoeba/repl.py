@@ -52,39 +52,58 @@ AMOEBA_ART = (
 
 HELP = """\
 Typing
-  Enter                send             Alt+Enter (or Esc, Enter)  new line
-  pasting multi-line text is safe: it is inserted, not sent
-  @path/to/file        attach a file inline     //text   send a message starting with '/'
-  Ctrl+C               stop a reply / clear the line     Ctrl+D  quit
+  Enter                      send
+  Alt+Enter (or Esc, Enter)  new line
+  @path/to/file              attach a file inline
+  //text                     send a message starting with '/'
+  Ctrl+C                     stop a reply / clear the line
+  Ctrl+D                     quit
+  Pasting multi-line text is safe: it is inserted, not sent.
 
 Chats
-  /new [title]         start a new chat          /list [n]        recent chats
-  /open <id|title>     switch chat               /rename <title>  rename this chat
-  /title               let the model title it    /delete [id]     delete a chat
-  /search <words>      full-text search          /history [n]     show last n messages
-  /system [text|-|none] show/set system prompt ('-' = config default, 'none' = no prompt)
+  /new [title]               start a new chat
+  /list [n]                  recent chats
+  /open <id|title>           switch chat
+  /rename <title>            rename this chat
+  /title                     let the model title it
+  /delete [id]               delete a chat
+  /search <words>            full-text search
+  /history [n]               show last n messages
+  /system [text]             show or set the system prompt
+  /system -                  use the config's default system prompt
+  /system none               no system prompt
 
 Messages
-  /edit                compose in $EDITOR        /retry           regenerate last reply
-  /undo                remove last exchange (its text comes back to the prompt)
+  /edit                      compose in $EDITOR
+  /retry                     regenerate last reply
+  /undo                      undo last exchange; your text returns to the prompt
 
 Attachments (sent with your next message)
-  /file <path>...      text, code or PDF files   /image [path]    image file, or clipboard
-  /pending             list pending              /drop            discard pending
+  /file <path>...            text, code or PDF files
+  /image [path]              image file, or clipboard
+  /pending                   list pending
+  /drop                      discard pending
 
-Long chats (older messages are folded into a summary once the context is ~85% full)
-  /compact             summarize now             /summary [edit|clear]  show/fix the summary
-  /review              approve memories suggested during compaction
+Long chats (older messages become a summary once the context is ~85% full)
+  /compact                   summarize now
+  /summary [edit|clear]      show/fix the summary
+  /review                    approve memories suggested by compaction
 
 Memories (included in every chat)
-  /remember <text>     save a memory  (/remember -c <text> = this chat only)
-  /memories            list           /memories edit   edit all in $EDITOR
-  /forget <id>...      delete         /distill         model suggests memories, you approve
+  /remember <text>           save a memory
+  /remember -c <text>        save a memory for this chat only
+  /memories                  list
+  /memories edit             edit all in $EDITOR
+  /forget <id>...            delete
+  /distill                   model suggests memories, you approve
 
 Other
-  /context [reset]     context usage  ('reset' = send full history again)
-  /export [fmt] [path] export this chat: markdown (default), openwebui, jsonl
-  /info                server and storage info          /help   /quit
+  /context                   context usage
+  /context reset             send the full history again
+  /export [fmt] [path]       export chat: markdown (default), openwebui, jsonl
+  /info                      server and storage info
+  /help                      this list
+  /quit                      quit
 """
 
 DISTILL_PROMPT = (
