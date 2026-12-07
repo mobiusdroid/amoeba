@@ -54,56 +54,70 @@ HELP = """\
 Typing
   Enter                      send
   Alt+Enter (or Esc, Enter)  new line
-  @path/to/file              attach a file inline
+  Up / Down                  earlier inputs (kept between sessions)
+  @path/to/file              attach a file inline (if it exists; ~ works)
   //text                     send a message starting with '/'
-  Ctrl+C                     stop a reply / clear the line
-  Ctrl+D                     quit
+  Ctrl+C                     stop a reply, clear the line, or cancel a
+                             compaction you are waiting for
+  Ctrl+D                     quit (on an empty line)
   Pasting multi-line text is safe: it is inserted, not sent.
 
 Chats
   /new [title]               start a new chat
-  /list [n]                  recent chats
-  /open <id|title>           switch chat
+  /list [n], /ls [n]         recent chats (default 20)
+  /open <id|title>           switch chat (no argument: list chats)
   /rename <title>            rename this chat
-  /title                     let the model title it
-  /delete [id]               delete a chat
-  /search <words>            full-text search
-  /history [n]               show last n messages
-  /system [text]             show or set the system prompt
+  /title [text]              let the model title it, or set it to text
+  /delete [id|title]         delete a chat after asking (default: this one)
+  /search <words>            find messages with all the words, in all chats
+                             (top 20)
+  /history [n]               show the last n messages (default 10)
+  /system                    show the system prompt
+  /system <text>             set this chat's system prompt
   /system -                  use the config's default system prompt
   /system none               no system prompt
 
 Messages
-  /edit                      compose in $EDITOR
-  /retry                     regenerate last reply
-  /undo                      undo last exchange; your text returns to the prompt
+  /edit [text]               compose in your editor (starting from text)
+  /retry                     regenerate the last reply
+  /undo                      undo the last exchange; your text and
+                             attachments go back to the prompt
 
 Attachments (sent with your next message)
   /file <path>...            text, code or PDF files
-  /image [path]              image file, or clipboard
-  /pending                   list pending
-  /drop                      discard pending
+  /image [path]...           image files; no path: image from the clipboard
+  /pending                   list pending attachments
+  /drop                      discard all pending attachments
+  Quote paths that contain spaces. Clipboard images need wl-paste
+  (Wayland) or xclip (X11).
 
 Long chats (older messages become a summary once the context is ~85% full)
   /compact                   summarize now
-  /summary [edit|clear]      show/fix the summary
+  /summary                   show the summary
+  /summary edit              correct the summary in your editor
+  /summary clear             remove it (rewritten at the next compaction)
   /review                    approve memories suggested by compaction
 
 Memories (included in every chat)
   /remember <text>           save a memory
   /remember -c <text>        save a memory for this chat only
-  /memories                  list
-  /memories edit             edit all in $EDITOR
-  /forget <id>...            delete
+  /memories                  list (all-chat ones and this chat's)
+  /memories edit             add, change or delete them in your editor
+  /forget <id>...            delete by number, e.g. /forget 3 7 or #3,#7
   /distill                   model suggests memories, you approve
 
 Other
   /context                   context usage
   /context reset             send the full history again
-  /export [fmt] [path]       export chat: markdown (default), openwebui, jsonl
+  /export [fmt] [path]       export this chat: markdown (default), openwebui
+                             or jsonl. Markdown goes into a folder, the others
+                             into a file; default: the current folder
   /info                      server and storage info
-  /help                      this list
-  /quit                      quit
+  /help, /h, /?              this list
+  /quit, /q, /exit           quit (plain 'quit' or 'exit' also works)
+
+Outside the chat
+  amoeba --help              import, export, backup, config and more
 """
 
 DISTILL_PROMPT = (

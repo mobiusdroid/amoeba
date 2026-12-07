@@ -101,84 +101,9 @@ amoeba list            # list chats
 amoeba search reverse image search
 ```
 
-### Typing
-
-| Key | Action |
-|---|---|
-| Enter | send |
-| Alt+Enter (or Esc then Enter) | new line |
-| Paste | multi-line paste is inserted as-is and never sent early |
-| Ctrl+C | stop a reply mid-stream (the partial reply is kept), or clear the line |
-| Ctrl+D | quit |
-| Up / Down | input history |
-
-To send a message that starts with `/`, begin it with `//`.
-
 ### Commands
 
-**Chats**
-
-| Command | What it does |
-|---|---|
-| `/new [title]` | start a new chat |
-| `/list [n]` | recent chats (`*` = current) |
-| `/open <id or title>` | switch chat |
-| `/rename <title>` | rename this chat |
-| `/title` | ask the model for a title |
-| `/delete [id]` | delete a chat (asks first) |
-| `/search <words>` | full-text search across all chats |
-| `/history [n]` | show the last n messages (default 10) |
-| `/system [text]` | show or set this chat's system prompt (`-` = config default, `none` = no prompt) |
-
-**Messages**
-
-| Command | What it does |
-|---|---|
-| `/edit` | write a message in your `$EDITOR` |
-| `/retry` | regenerate the last reply |
-| `/undo` | remove the last exchange; your text and attachments come back for editing |
-
-**Attachments** (sent with your next message)
-
-| Command | What it does |
-|---|---|
-| `/file <path> [path...]` | text, code or PDF files (PDF text is extracted) |
-| `@path/to/file` | attach a file inline, anywhere in a message |
-| `/image <path>` | attach an image file |
-| `/image` | attach an image from the clipboard |
-| `/pending` | list pending attachments |
-| `/drop` | discard pending attachments |
-
-**Memories**
-
-| Command | What it does |
-|---|---|
-| `/remember <text>` | save a memory, used in every chat |
-| `/remember -c <text>` | memory for this chat only |
-| `/memories` | list memories |
-| `/memories edit` | edit all memories in `$EDITOR` (add, change, delete) |
-| `/forget <id> [id...]` | delete memories |
-| `/distill` | the model suggests memories from this chat; you approve each one |
-
-**Long chats**
-
-| Command | What it does |
-|---|---|
-| `/compact` | summarize the conversation now (runs in the background) |
-| `/summary` | show this chat's summary and how much it covers |
-| `/summary edit` | correct the summary in `$EDITOR` |
-| `/summary clear` | remove it (it's rewritten at the next compaction) |
-| `/review` | approve or discard memories suggested during compaction |
-
-**Other**
-
-| Command | What it does |
-|---|---|
-| `/context` | estimated context usage, and how many older messages are sent only as the summary |
-| `/context reset` | send the full history again (it's still trimmed if it doesn't fit) |
-| `/export [fmt] [path]` | export this chat (`markdown`, `openwebui`, `jsonl`) |
-| `/info` | server, model, context size, vision support, file locations |
-| `/help`, `/quit` | |
+Run `/help` to view all available commands and options in amoeba.
 
 ### How memories work
 
