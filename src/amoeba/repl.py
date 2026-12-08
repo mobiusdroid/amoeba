@@ -43,11 +43,9 @@ def _style(code: str):
 dim, bold, red, cyan, green, yellow = (_style(c) for c in ("2", "1", "31", "36", "32", "33"))
 
 AMOEBA_ART = (
-    "     _.--~~-._",
-    "   .'  °   ●  '~-.",
-    "  (   ·    o     _)",
-    "   `-._    _.--~'",
-    "       `~~'",
+    "  .~~~-.",
+    " ( ● ° `~.",
+    "  `~-.__.'",
 )
 
 HELP = """\
@@ -361,7 +359,7 @@ class Repl:
     # -- display -----------------------------------------------------------
     def banner(self):
         for i, line in enumerate(AMOEBA_ART):
-            print(green(line) + ("   " + bold("amoeba") if i == 2 else ""))
+            print(green(line) + ("   " + bold("amoeba") if i == len(AMOEBA_ART) // 2 else ""))
         print()
         self.client.props()
         if self.client.props_error:
@@ -499,6 +497,7 @@ class Repl:
             actual = (t.get("prompt_n") or 0) + (t.get("cache_n") or 0)
             self.est.calibrate(built.chars, built.images, actual)
             if self.cfg.show_stats:
+                print()   # a blank line between the reply and its stats
                 print(dim(f"[prompt {t.get('prompt_n', 0):,} new + {t.get('cache_n', 0):,} cached tok"
                           f" in {(t.get('prompt_ms') or 0) / 1000:.1f}s · reply {t.get('predicted_n', 0):,} tok"
                           f" at {t.get('predicted_per_second') or 0:.1f} tok/s]"))
