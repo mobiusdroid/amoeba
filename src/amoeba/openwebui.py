@@ -22,7 +22,7 @@ import sqlite3
 import time
 from pathlib import Path
 
-from amoeba.attachments import AttachError, data_url, from_bytes, render_text
+from amoeba.attachments import MAX_FILE_BYTES, AttachError, data_url, from_bytes, render_text
 from amoeba.db import DB, load_meta
 from amoeba.wrap import safe
 
@@ -222,7 +222,13 @@ def clean_content(content) -> str:
     return _DETAILS_RE.sub("", content).strip()
 
 
-def _file_bytes(f: dict, uploads: Path | None) -> tuple[str, str | None, bytes | None]:
+TOO_LARGE = f"larger than {MAX_FILE_BYTES // (1024 * 1024)} MB"
+
+
+def _file_bytes(f: dict, uploads: Path | None) -> tuple[str, str | None, bytes | None, str]:
+    """(name, mime, data, problem): data is None when the file can't be used, and problem
+    says why ("not found", "larger than 50 MB", "unreadable data"). The size limit for
+    attachments added by hand applies here too, checked before decoding or reading."""
     inner = f.get("file") if isinstance(f.get("file"), dict) else {}
     meta = inner.get("meta") if isinstance(inner.get("meta"), dict) else {}
     name = _str(f.get("name")) or _str(inner.get("filename")) or _str(meta.get("name")) or "file"
@@ -230,14 +236,18 @@ def _file_bytes(f: dict, uploads: Path | None) -> tuple[str, str | None, bytes |
     url = _str(f.get("url")) or ""
     m = _DATA_URL_RE.match(url)
     if m:
+        mime = m.group(1) or mime
+        payload = m.group(3)
+        if (len(payload) * 3 // 4 if m.group(2) else len(payload)) > MAX_FILE_BYTES:
+            return name, mime, None, TOO_LARGE
         try:
-            raw = base64.b64decode(m.group(3)) if m.group(2) else m.group(3).encode()
+            raw = base64.b64decode(payload) if m.group(2) else payload.encode()
         except (binascii.Error, ValueError):
-            return name, m.group(1) or mime, None
-        return name, m.group(1) or mime, raw
+            return name, mime, None, "unreadable data"
+        return name, mime, raw, ""
     fid = _str(f.get("id")) or _str(inner.get("id"))
     if not uploads:
-        return name, mime, None
+        return name, mime, None, "not found"
     candidates = [inner.get("path")]
     if fid:
         candidates.append(str(uploads / f"{fid}_{name}"))
@@ -250,8 +260,10 @@ def _file_bytes(f: dict, uploads: Path | None) -> tuple[str, str | None, bytes |
             continue
         real = Path(c).resolve()
         if real.is_relative_to(root) and real.is_file():
-            return name, mime, real.read_bytes()
-    return name, mime, None
+            if real.stat().st_size > MAX_FILE_BYTES:
+                return name, mime, None, TOO_LARGE
+            return name, mime, real.read_bytes(), ""
+    return name, mime, None, "not found"
 
 
 # -- importing -----------------------------------------------------------------
@@ -297,14 +309,14 @@ def _prepare_chat(item: dict, branch: list[dict], uploads: Path | None, title: s
         for f in m.get("files") if isinstance(m.get("files"), list) else []:
             if not isinstance(f, dict):
                 continue
-            name, mime, data = _file_bytes(f, uploads)
+            name, mime, data, problem = _file_bytes(f, uploads)
             fmeta = {"openwebui_file": {k: v for k, v in f.items() if k != "url" or
                                         not str(v).startswith("data:")}}
             if data is None:
-                missing += 1
+                missing += problem == "not found"
                 kind = "image" if (mime or "").startswith("image/") or f.get("type") == "image" else "text"
                 files.append(dict(kind=kind, name=name, mime=mime or "", meta=fmeta))
-                log(safe(f"  ! {title!r}: attachment {name} not found, kept as a placeholder"))
+                log(safe(f"  ! {title!r}: attachment {name} {problem}, kept as a placeholder"))
                 continue
             try:
                 att = from_bytes(name, data, mime)

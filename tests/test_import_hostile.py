@@ -262,3 +262,50 @@ def test_unreadable_database_is_reported_without_a_traceback(tmp_path, capsys):
     cfg.write_text(f'data_dir = "{tmp_path / "data"}"\n')
     assert cli.main(["--config", str(cfg), "import", "openwebui", "--db", str(bad)]) == 1
     assert "cannot read" in capsys.readouterr().err
+
+
+# -- size limit for imported attachments ------------------------------------------------------
+
+import base64 as _b64
+
+
+@pytest.fixture
+def small_limit(monkeypatch):
+    monkeypatch.setattr(openwebui, "MAX_FILE_BYTES", 1000)
+
+
+def test_oversized_embedded_attachment_is_not_decoded(small_limit, monkeypatch, db):
+    big = _b64.b64encode(b"x" * 2000).decode()
+    decoded = []
+    real = openwebui.base64.b64decode
+    monkeypatch.setattr(openwebui.base64, "b64decode", lambda s: decoded.append(1) or real(s))
+    item = chat(files=[{"name": "huge.txt", "url": f"data:text/plain;base64,{big}"},
+                       {"name": "raw.txt", "url": "data:text/plain," + "y" * 2000},
+                       {"name": "small.txt", "url": "data:text/plain;base64,"
+                        + _b64.b64encode(b"ok").decode()}])
+    stats, logs = run(db, [item])
+    assert stats["imported"] == 1 and stats["missing_files"] == 0
+    assert decoded == [1]                                    # only the small one
+    atts = list(db.attachments_for_chat(db.list_chats()[0]["id"]).values())[0]
+    assert [(a["name"], a["text"]) for a in atts] == [("huge.txt", None), ("raw.txt", None),
+                                                      ("small.txt", "ok")]
+    assert sum("larger than" in line and "placeholder" in line for line in logs) == 2
+
+
+def test_oversized_upload_is_not_read(small_limit, monkeypatch, tmp_path):
+    up = tmp_path / "uploads"
+    up.mkdir()
+    (up / "f1_big.bin").write_bytes(b"z" * 2000)
+    (up / "f2_small.txt").write_text("fine")
+    read = []
+    real = openwebui.Path.read_bytes
+    monkeypatch.setattr(openwebui.Path, "read_bytes", lambda self: read.append(self.name) or real(self))
+    assert openwebui._file_bytes({"id": "f1", "name": "big.bin"}, up)[2:] == (None, openwebui.TOO_LARGE)
+    assert openwebui._file_bytes({"id": "f2", "name": "small.txt"}, up)[2:] == (b"fine", "")
+    assert read == ["f2_small.txt"]
+
+
+def test_size_limit_matches_hand_attachments():
+    from amoeba.attachments import MAX_FILE_BYTES
+    assert openwebui.MAX_FILE_BYTES == MAX_FILE_BYTES == 50 * 1024 * 1024
+    assert openwebui.TOO_LARGE == "larger than 50 MB"
