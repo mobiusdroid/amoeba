@@ -75,6 +75,11 @@ show_stats = true
 # Editor for /edit and /memories edit ("" = $VISUAL, $EDITOR, then nano/vi).
 editor = ""
 
+# Keep what you type (the last 1000 entries) for Up-arrow recall in later sessions, in
+# input_history next to the database. false: keep it for this session only, and delete
+# the file.
+input_history = true
+
 # Where the database lives ("" = ~/.local/share/amoeba).
 data_dir = ""
 
@@ -107,6 +112,7 @@ class Config:
     code_theme: str = "monokai"
     reply_margin: int = 3
     editor: str = ""
+    input_history: bool = True
     data_dir: Path = DEFAULT_DATA_DIR
     sampling: dict = field(default_factory=dict)
     path: Path = CONFIG_PATH

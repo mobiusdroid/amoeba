@@ -246,7 +246,7 @@ amoeba backup                               # one-file copy of the whole databas
 |---|---|
 | Config | `~/.config/amoeba/config.toml` |
 | Database (chats, attachments, memories) | `~/.local/share/amoeba/chat.db` |
-| Input history | `~/.local/share/amoeba/input_history` |
+| Input history (Up-arrow recall: the last 1000 things you typed; `input_history = false` in the config turns it off and deletes it) | `~/.local/share/amoeba/input_history` |
 
 ## Troubleshooting
 

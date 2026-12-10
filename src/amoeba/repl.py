@@ -17,7 +17,7 @@ from pathlib import Path
 import httpx
 from prompt_toolkit import PromptSession
 from prompt_toolkit import prompt as pt_prompt
-from prompt_toolkit.history import FileHistory
+from prompt_toolkit.history import FileHistory, InMemoryHistory
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.styles import Style
@@ -32,7 +32,7 @@ from amoeba.client import Client, ServerError
 from amoeba.config import Config
 from amoeba.context import Estimator, build, merge_same_role, system_text
 from amoeba.db import DB
-from amoeba.private import private_file
+from amoeba.private import private_dir, private_file
 
 TTY = sys.stdout.isatty()
 
@@ -53,7 +53,7 @@ HELP = """\
 Typing
   Enter                      send
   Alt+Enter (or Esc, Enter)  new line
-  Up / Down                  earlier inputs (kept between sessions)
+  Up / Down                  earlier inputs (last 1000 kept between sessions)
   @path/to/file              attach a file inline (if it exists; ~ works);
                              asks before sending, listing the full paths
   //text                     send a message starting with '/'
@@ -202,6 +202,49 @@ def ask_yes(question: str, default: bool = True) -> bool:
     return answer in ("y", "yes") or (default and not answer)
 
 
+HISTORY_KEEP = 1000
+
+
+def input_history(cfg: Config):
+    """Up-arrow history: everything typed, so the file is private and only the most recent
+    entries are kept. With input_history = false nothing is written, and an old file is
+    deleted."""
+    path = cfg.data_dir / "input_history"
+    if not cfg.input_history:
+        path.unlink(missing_ok=True)
+        return InMemoryHistory()
+    private_dir(cfg.data_dir)
+    private_file(path)
+    trim_history(path, HISTORY_KEEP)
+    return FileHistory(str(path))
+
+
+def trim_history(path: Path, keep: int):
+    """Keep the last `keep` entries of a prompt_toolkit history file. Each entry is a
+    "# <time>" line followed by its "+<line>" lines."""
+    entries: list[list[bytes]] = []
+    current: list[bytes] = []
+    with open(path, "rb") as f:
+        for line in f:
+            if not line.startswith(b"+") and current and current[-1].startswith(b"+"):
+                entries.append(current)
+                current = []
+            current.append(line)
+    if any(line.startswith(b"+") for line in current):
+        entries.append(current)
+    if len(entries) <= keep:
+        return
+    # Write the kept entries to a new private file, then swap it in.
+    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".input_history.")
+    try:
+        with os.fdopen(fd, "wb") as f:
+            f.writelines(line for entry in entries[-keep:] for line in entry)
+        os.replace(tmp, path)
+    except BaseException:
+        os.unlink(tmp)
+        raise
+
+
 def _one_line(text: str, width: int = 70) -> str:
     text = " ".join(safe(text).split())
     return text if len(text) <= width else text[: width - 1] + "…"
@@ -226,10 +269,8 @@ class Repl:
         def _newline(event):
             event.current_buffer.insert_text("\n")
 
-        history = cfg.data_dir / "input_history"   # everything typed: keep it private
-        private_file(history)
         self.session = PromptSession(
-            history=FileHistory(str(history)),
+            history=input_history(cfg),
             key_bindings=kb,
             multiline=True,
             # Every line of your input starts with a cyan bar.
