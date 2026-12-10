@@ -198,3 +198,67 @@ def test_file_import_without_update_never_touches_existing_chats(cli_env):
     c = d.list_chats()[0]
     assert c["summary"] is None
     assert [m["content"] for m in d.messages(c["id"])] == ["original", "reply"]
+
+
+# -- someone else's webui.db ---------------------------------------------------------------
+
+import sqlite3 as _sqlite3
+
+
+def _webui_db(path, chat_sql="CREATE TABLE chat (id TEXT, chat TEXT, updated_at INT)"):
+    con = _sqlite3.connect(path)
+    con.executescript(chat_sql + ";\nCREATE TABLE memory (id TEXT, content TEXT, created_at INT);")
+    con.close()
+    return path
+
+
+def test_imported_database_is_untrusted_and_read_only(tmp_path):
+    con = openwebui._ro_connect(_webui_db(tmp_path / "webui.db"))
+    try:
+        assert con.execute("PRAGMA trusted_schema").fetchone()[0] == 0
+        assert con.execute("PRAGMA query_only").fetchone()[0] == 1
+        with pytest.raises(_sqlite3.OperationalError):
+            con.execute("CREATE TABLE x (y)")
+    finally:
+        con.close()
+
+
+def test_views_in_a_hostile_database_cannot_call_functions(tmp_path, monkeypatch):
+    """A crafted webui.db whose 'chat' is a view calling a function: with an untrusted
+    schema SQLite refuses to run the function (here a stand-in that records calls)."""
+    path = _webui_db(tmp_path / "webui.db",
+                     "CREATE TABLE t (x); CREATE VIEW chat AS SELECT spy() AS id,"
+                     " '{}' AS chat, 0 AS updated_at")
+    calls = []
+    real_connect = _sqlite3.connect
+
+    def connect(*a, **k):
+        con = real_connect(*a, **k)
+        con.create_function("spy", 0, lambda: calls.append(1) or "x")
+        return con
+
+    monkeypatch.setattr(openwebui.sqlite3, "connect", connect)
+    with pytest.raises(_sqlite3.OperationalError, match="unsafe use of spy"):
+        openwebui.load_chats_from_db(path)
+    assert calls == []
+
+
+@pytest.mark.parametrize("name", ["x.db?mode=rwc", "x.db?mode=rwc&", "a#b.db", "p%3Fq.db"])
+def test_odd_characters_in_the_path_cannot_change_how_it_opens(tmp_path, name):
+    with pytest.raises(_sqlite3.OperationalError):          # missing file: not created
+        openwebui._ro_connect(tmp_path / name).execute("SELECT 1 FROM chat")
+    assert list(tmp_path.iterdir()) == []
+    _webui_db(tmp_path / name)                               # existing file: opens, read-only
+    con = openwebui._ro_connect(tmp_path / name)
+    assert con.execute("PRAGMA query_only").fetchone()[0] == 1
+    con.close()
+
+
+def test_unreadable_database_is_reported_without_a_traceback(tmp_path, capsys):
+    from amoeba import cli
+    bad = tmp_path / "webui.db"
+    bad.write_bytes(b"not a database at all" * 100)
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f'data_dir = "{tmp_path / "data"}"\n')
+    assert cli.main(["--config", str(cfg), "import", "openwebui", "--db", str(bad)]) == 1
+    assert "cannot read" in capsys.readouterr().err

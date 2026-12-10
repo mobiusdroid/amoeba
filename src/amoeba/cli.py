@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import getpass
 import os
+import sqlite3
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -45,7 +46,11 @@ def cmd_import(args, cfg) -> int:
         if args.file:
             items = openwebui.load_export(Path(args.file).expanduser())
         elif db_path and db_path.exists():
-            items = openwebui.load_chats_from_db(db_path)
+            try:
+                items = openwebui.load_chats_from_db(db_path)
+            except sqlite3.Error as e:
+                print(f"cannot read {safe(str(db_path))}: {safe(str(e))}", file=sys.stderr)
+                return 1
         else:
             print("No export file given and webui.db not found.", file=sys.stderr)
             return 1
@@ -85,7 +90,12 @@ def cmd_import(args, cfg) -> int:
             print(f"summaries: {stats['summaries']} Open WebUI compaction summaries imported")
     if not args.no_memories:
         if db_path and db_path.exists():
-            stats = openwebui.import_memories(db, openwebui.load_memories_from_db(db_path))
+            try:
+                rows = openwebui.load_memories_from_db(db_path)
+            except sqlite3.Error as e:
+                print(f"memories: cannot read {safe(str(db_path))}: {safe(str(e))}", file=sys.stderr)
+                return 1
+            stats = openwebui.import_memories(db, rows)
             print(f"memories: {stats['imported']} imported, {stats['skipped']} already present or deleted")
         else:
             print("memories: skipped (they are not in the export file; pass --db path/to/webui.db)")

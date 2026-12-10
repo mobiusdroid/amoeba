@@ -56,7 +56,20 @@ def find_data_dir() -> Path | None:
 
 
 def _ro_connect(db_path: Path) -> sqlite3.Connection:
-    con = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+    """Open an Open WebUI database for reading only.
+
+    It may not be the user's own (import --db), so its schema is not trusted: views and
+    triggers can't call functions SQLite doesn't mark harmless, and the connection refuses
+    writes even if read-only mode were bypassed. The path is percent-encoded into the URI,
+    so '?', '#' or '%' in it can't add URI options (like mode=rw)."""
+    uri = Path(db_path).resolve().as_uri() + "?mode=ro"
+    con = sqlite3.connect(uri, uri=True)
+    try:
+        con.execute("PRAGMA trusted_schema = OFF")
+        con.execute("PRAGMA query_only = ON")
+    except BaseException:
+        con.close()
+        raise
     con.row_factory = sqlite3.Row
     return con
 
