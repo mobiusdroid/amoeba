@@ -4,6 +4,8 @@ A minimal, fast terminal chat client for [llama.cpp](https://github.com/ggml-org
 `llama-server`. Chats, memories, pasted text, files, PDFs and images, plus import from and
 export to Open WebUI.
 
+<img src="docs/screenshots/chat.png" alt="amoeba showing a chat: a question about bubble sort and the model's reply with a syntax-highlighted Python code block" width="900">
+
 ## Why it's fast
 
 - **No hidden model calls.** Nothing runs in the background (titles, tags, follow-up
