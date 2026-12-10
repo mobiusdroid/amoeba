@@ -72,6 +72,7 @@ images_kept = 1           # recent messages whose images are sent; older ones be
 show_reasoning = false    # print the model's thinking text, dimmed
 render_markdown = true    # format bold, headings, bullets and code instead of raw markdown
 reply_margin = 3          # blank columns left and right of replies and of messages in history
+code_theme = "monokai"    # code block colours: any Pygments style (e.g. dracula, one-dark, friendly)
 
 [sampling]                # passed straight to llama-server
 # temperature = 0.7

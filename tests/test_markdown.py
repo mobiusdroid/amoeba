@@ -8,8 +8,9 @@ import re
 import pytest
 
 from amoeba.markdown import Renderer, render
+from amoeba.wrap import VERBATIM_END, VERBATIM_START, wrap
 
-ANSI = re.compile(r"\x1b\[[0-9;]*m")
+ANSI = re.compile(r"\x1b\[[0-9;]*[mK]|[\x0e\x0f]")
 BOLD, ITALIC, CYAN, DIM, HEADING = "\x1b[1m", "\x1b[3m", "\x1b[36m", "\x1b[2m", "\x1b[1m\x1b[35m"
 
 SAMPLE = r"""### The Analysis
@@ -107,6 +108,7 @@ def test_unclosed_bold_stops_at_end_of_line():
 def test_styles_are_reset_at_the_end():
     for text in ("**open", "`code", "```\ncode", "### head", "> quote"):
         out = render(text)
+        out = out.removesuffix(VERBATIM_END)
         assert out.endswith("\x1b[0m") or "\x1b[" not in out, text
 
 
@@ -181,3 +183,69 @@ def test_finish_after_partial_fence_line():
     r = Renderer()
     out = r.feed("```pyth") + r.finish()
     assert plain(out) == "```pyth"
+
+
+CODE = "Try this:\n\n```python\ndef f(x):\n\n    return x\n```\nDone."
+
+
+def test_code_lines_are_marked_and_highlighted():
+    out = render(CODE).split("\n")
+    for row in out[3:6]:                   # the code and the blank line inside it
+        assert row.startswith(VERBATIM_START) and row.endswith("\x1b[0m" + VERBATIM_END)
+    assert out[3] != VERBATIM_START + "def f(x):" + "\x1b[0m" + VERBATIM_END   # coloured
+    for row in (out[0], out[2], out[6], out[7]):                       # text and fences
+        assert VERBATIM_START not in row
+
+
+def test_multiline_string_is_highlighted_as_a_string():
+    out = render('```python\nx = """a\nreturn b"""\n```').split("\n")
+    plain_return = render("```python\nreturn b\n```").split("\n")[1]
+    assert plain(out[2]) == 'return b"""'
+    keyword = re.match(VERBATIM_START + r"(\x1b\[[0-9;]*m)", plain_return).group(1)
+    assert not out[2].startswith(VERBATIM_START + keyword)   # not coloured as a keyword
+
+
+def test_unknown_language_and_theme_still_print_the_code():
+    out = render("```nosuchlang\nhello world\n```", code_theme="nosuchtheme")
+    assert plain(out).split("\n") == ["```nosuchlang", "hello world", "```"]
+
+
+def test_code_line_cut_short_is_printed():
+    r = Renderer()
+    out = r.feed("```sh\nls -") + r.finish()
+    assert plain(out).split("\n") == ["```sh", "ls -"]
+
+
+def test_code_has_no_margin_or_wrapping():
+    long = "x = " + "1 + " * 40 + "1"
+    out = plain(wrap(render(CODE.replace("return x", long)), 40, margin=3)).split("\n")
+    assert out[0] == "   Try this:"
+    assert out[2] == "   ```python"
+    assert out[3:6] == ["def f(x):", "", "    " + long]
+    assert out[-1] == "   Done."
+
+
+def test_code_inside_list_loses_the_fence_indent():
+    text = "1. step\n   ```sh\n   ls -l\n     cd x\n   ```\nafter"
+    lines = plain(render(text)).split("\n")
+    assert lines[1:5] == ["```sh", "ls -l", "  cd x", "```"]
+    assert lines[5] == "after"
+
+
+@pytest.mark.parametrize("text", [
+    "a\n```python\nx = 1\n\n  y = '''s\nt'''\n```\nb",
+    "```sh\nls\n",                         # block never closed
+    "```sh\nls -",                         # line cut short
+])
+def test_code_streamed_matches_whole(text):
+    r = Renderer()
+    assert "".join(r.feed(c) for c in text) + r.finish() == render(text)
+
+
+def test_code_still_prints_without_rich(monkeypatch):
+    import sys
+    monkeypatch.setitem(sys.modules, "rich.syntax", None)   # makes the import fail
+    text = "```python\nx = 1\n```"
+    assert plain(render(text)) == text
+    r = Renderer()
+    assert plain(r.feed(text) + r.finish()) == text

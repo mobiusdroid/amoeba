@@ -59,6 +59,10 @@ show_reasoning = false
 # **markers**. Only in a terminal; piped output stays plain.
 render_markdown = true
 
+# Colour theme for code blocks: any Pygments style, e.g. monokai, dracula, one-dark,
+# github-dark, or for light terminals: default, friendly, solarized-light.
+code_theme = "monokai"
+
 # Blank columns kept on the left and right of replies and of messages shown from
 # history (0 = full width).
 reply_margin = 3
@@ -98,6 +102,7 @@ class Config:
     images_kept: int = 1
     show_stats: bool = True
     render_markdown: bool = True
+    code_theme: str = "monokai"
     reply_margin: int = 3
     editor: str = ""
     data_dir: Path = DEFAULT_DATA_DIR

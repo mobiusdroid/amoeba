@@ -8,6 +8,7 @@ dependencies = [
     "httpx>=0.27",
     "prompt_toolkit>=3.0.43",
     "pypdf>=4.0",
+    "rich>=15.0.0",
 ]
 
 [project.scripts]

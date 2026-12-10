@@ -401,7 +401,7 @@ class Repl:
                 content, more = content[:truncate], dim(f" …[{len(content) - truncate:,} more chars]")
             reply = m["role"] == "assistant"
             if reply and self.markdown:
-                content = render(content, self.reply_width())
+                content = render(content, self.reply_width(), self.cfg.code_theme)
             content += more
             if TTY:
                 content = wrap(content, margin=self.cfg.reply_margin)
@@ -419,7 +419,7 @@ class Repl:
         in_reasoning = False
         wrote = False
         wr = Wrapper(margin=self.cfg.reply_margin) if TTY else None
-        md = Renderer(wr.width if wr else None) if self.markdown else None
+        md = Renderer(wr.width if wr else None, self.cfg.code_theme) if self.markdown else None
         put = wr.feed if wr else (lambda s: s)
         status.show("waiting for server…")
         try:
@@ -924,7 +924,7 @@ class Repl:
         print(dim(f"Summary covering the first {covered} of {total} messages (updated {when};"
                   " /summary edit to correct it):"))
         print()
-        summary = render(chat["summary"], self.reply_width()) if self.markdown else chat["summary"]
+        summary = render(chat["summary"], self.reply_width(), self.cfg.code_theme) if self.markdown else chat["summary"]
         print(wrap(summary, margin=self.cfg.reply_margin) if TTY else summary)
 
     def cmd_review(self, arg):

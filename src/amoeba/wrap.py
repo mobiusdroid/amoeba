@@ -9,6 +9,10 @@ Terminals (and prompt_toolkit's input box) wrap at the last column, cutting word
   is not changed; only how it is displayed.
 
 Words longer than a whole line are broken into line-wide pieces.
+
+Text between VERBATIM_START and VERBATIM_END (code-block lines from the markdown
+renderer) is printed as is, at column 0: no margin, no wrapping. Long lines are left to
+the terminal, which joins its own wrapped rows again when they are copied.
 """
 
 from __future__ import annotations
@@ -20,6 +24,10 @@ from typing import Callable
 from prompt_toolkit.layout.utils import explode_text_fragments
 from prompt_toolkit.layout.processors import Processor, Transformation, TransformationInput
 from prompt_toolkit.utils import get_cwidth
+
+# Markers around verbatim text (never printed). SO/SI are not used by anything else here.
+VERBATIM_START = "\x0e"
+VERBATIM_END = "\x0f"
 
 # Start of a line the renderer decorated: indentation, then a bullet, number or quote bar.
 _HANG = re.compile(r"( *)([•◦▪] |\d{1,3}[.)] |│ )?")
@@ -47,6 +55,7 @@ class Wrapper:
         self.space: list[str] = []  # spaces (and style codes) before the current word
         self.space_w = 0
         self.esc: str | None = None # partial escape sequence
+        self.verbatim = False
         self.out: list[str] = []
 
     def feed(self, text: str) -> str:
@@ -79,6 +88,23 @@ class Wrapper:
         (self.word if self.word else self.space).append(code)
 
     def _char(self, ch: str):
+        if self.verbatim:
+            if ch == VERBATIM_END:
+                self.verbatim = False
+            else:
+                self.out.append(ch)
+                if ch == "\n":
+                    self.col, self.head, self.bol = 0, "", True
+                    self.width = self._text_width()
+            return
+        if ch == VERBATIM_START:
+            self._end_word()
+            self.out += self.space              # style codes; a verbatim line starts the line
+            self.space, self.space_w = [], 0
+            self.verbatim = True
+            return
+        if ch == VERBATIM_END:
+            return
         if self.esc is not None:
             self.esc += ch
             # CSI (ESC [ ... final byte 0x40-0x7e); anything else is ESC + one char.
