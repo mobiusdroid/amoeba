@@ -65,7 +65,8 @@ def cmd_import(args, cfg) -> int:
         stats = openwebui.import_chats(db, items, uploads, update=args.update)
         print(f"chats: {stats['imported']} imported, {stats['updated']} updated, "
               f"{stats['skipped']} already present (use --update to re-import), {stats['empty']} empty"
-              + (f", {stats['missing_files']} attachments not found" if stats["missing_files"] else ""))
+              + (f", {stats['missing_files']} attachments not found" if stats["missing_files"] else "")
+              + (f", {stats['failed']} skipped as unreadable" if stats["failed"] else ""))
         if stats["summaries"]:
             print(f"summaries: {stats['summaries']} Open WebUI compaction summaries imported")
     if not args.no_memories:

@@ -12,8 +12,10 @@ in Open WebUI's data/uploads directory as "<file id>_<filename>".
 from __future__ import annotations
 
 import base64
+import binascii
 import glob
 import json
+import math
 import os
 import re
 import sqlite3
@@ -62,16 +64,24 @@ def _ro_connect(db_path: Path) -> sqlite3.Connection:
 # -- reading -------------------------------------------------------------------
 
 def _ts(value) -> float | None:
-    """Normalise second/millisecond/nanosecond timestamps to seconds."""
-    if value in (None, ""):
+    """Normalise second/millisecond/nanosecond timestamps to seconds. None for anything that
+    isn't a positive, finite number (JSON allows 1e400 = infinity, and NaN)."""
+    if isinstance(value, bool) or value in (None, ""):
         return None
     try:
         ts = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        return None
+    if not math.isfinite(ts) or ts <= 0:
         return None
     while ts > 1e11:
         ts /= 1000
     return ts
+
+
+def _str(value) -> str | None:
+    """value if it is a non-empty string, else None (import files can hold any JSON type)."""
+    return value if isinstance(value, str) and value else None
 
 
 def load_export(path: Path) -> list[dict]:
@@ -166,21 +176,24 @@ def chat_body(item: dict) -> dict:
 
 
 def chat_title(item: dict) -> str:
-    return item.get("title") or chat_body(item).get("title") or "Untitled"
+    return _str(item.get("title")) or _str(chat_body(item).get("title")) or "Untitled"
 
 
 def active_branch(item: dict) -> list[dict]:
     chat = chat_body(item)
-    history = chat.get("history") or {}
-    msgs = history.get("messages") or {}
+    history = chat.get("history") if isinstance(chat.get("history"), dict) else {}
+    msgs = history.get("messages") if isinstance(history.get("messages"), dict) else {}
+    msgs = {k: m for k, m in msgs.items() if isinstance(m, dict)}
     if not msgs:
-        return [m for m in chat.get("messages") or [] if isinstance(m, dict)]
-    current = history.get("currentId") or item.get("current_message_id")
+        flat = chat.get("messages")
+        return [m for m in flat if isinstance(m, dict)] if isinstance(flat, list) else []
+    current = _str(history.get("currentId")) or _str(item.get("current_message_id"))
     if current not in msgs:
         leaves = [m for m in msgs.values() if not m.get("childrenIds")]
-        current = max(leaves or msgs.values(), key=lambda m: m.get("timestamp") or 0).get("id")
+        current = _str(max(leaves or msgs.values(),
+                           key=lambda m: _ts(m.get("timestamp")) or 0).get("id"))
     path, seen = [], set()
-    while current and current in msgs and current not in seen:
+    while isinstance(current, str) and current in msgs and current not in seen:
         seen.add(current)
         path.append(msgs[current])
         current = msgs[current].get("parentId")
@@ -189,7 +202,8 @@ def active_branch(item: dict) -> list[dict]:
 
 def clean_content(content) -> str:
     if isinstance(content, list):  # OpenAI-style parts
-        content = "\n".join(p.get("text", "") for p in content if isinstance(p, dict))
+        content = "\n".join(p["text"] for p in content
+                            if isinstance(p, dict) and isinstance(p.get("text"), str))
     if not isinstance(content, str):
         return ""
     return _DETAILS_RE.sub("", content).strip()
@@ -198,14 +212,17 @@ def clean_content(content) -> str:
 def _file_bytes(f: dict, uploads: Path | None) -> tuple[str, str | None, bytes | None]:
     inner = f.get("file") if isinstance(f.get("file"), dict) else {}
     meta = inner.get("meta") if isinstance(inner.get("meta"), dict) else {}
-    name = f.get("name") or inner.get("filename") or meta.get("name") or "file"
-    mime = f.get("content_type") or meta.get("content_type")
-    url = f.get("url") or ""
+    name = _str(f.get("name")) or _str(inner.get("filename")) or _str(meta.get("name")) or "file"
+    mime = _str(f.get("content_type")) or _str(meta.get("content_type"))
+    url = _str(f.get("url")) or ""
     m = _DATA_URL_RE.match(url)
     if m:
-        raw = base64.b64decode(m.group(3)) if m.group(2) else m.group(3).encode()
+        try:
+            raw = base64.b64decode(m.group(3)) if m.group(2) else m.group(3).encode()
+        except (binascii.Error, ValueError):
+            return name, m.group(1) or mime, None
         return name, m.group(1) or mime, raw
-    fid = f.get("id") or inner.get("id")
+    fid = _str(f.get("id")) or _str(inner.get("id"))
     if not uploads:
         return name, mime, None
     candidates = [inner.get("path")]
@@ -246,16 +263,62 @@ def _apply_summary(db: DB, chat_id: int, summary: str | None, covered_source_id:
     return False
 
 
+def _prepare_chat(item: dict, branch: list[dict], uploads: Path | None, title: str,
+                  log) -> dict:
+    """Everything needed to store one chat, read and checked before anything is written,
+    so a malformed chat is skipped as a whole (and --update never half-replaces a chat)."""
+    chat = chat_body(item)
+    params = chat.get("params") if isinstance(chat.get("params"), dict) else {}
+    created = _ts(item.get("created_at")) or _ts(chat.get("timestamp")) or time.time()
+    messages, missing = [], 0
+    for m in branch:
+        role = m.get("role")
+        if role not in ("user", "assistant"):
+            continue
+        source_id = _str(m.get("id"))
+        meta = {"source_id": source_id}
+        for key in ("usage", "error"):
+            if m.get(key):
+                meta[key] = m[key]
+        files = []
+        for f in m.get("files") if isinstance(m.get("files"), list) else []:
+            if not isinstance(f, dict):
+                continue
+            name, mime, data = _file_bytes(f, uploads)
+            fmeta = {"openwebui_file": {k: v for k, v in f.items() if k != "url" or
+                                        not str(v).startswith("data:")}}
+            if data is None:
+                missing += 1
+                kind = "image" if (mime or "").startswith("image/") or f.get("type") == "image" else "text"
+                files.append(dict(kind=kind, name=name, mime=mime or "", meta=fmeta))
+                log(safe(f"  ! {title!r}: attachment {name} not found, kept as a placeholder"))
+                continue
+            try:
+                att = from_bytes(name, data, mime)
+            except AttachError as e:
+                log(safe(f"  ! {title!r}: skipped attachment {name}: {e}"))
+                continue
+            files.append(dict(kind=att.kind, name=att.name, mime=att.mime, data=att.data,
+                              text=att.text, meta=fmeta))
+        messages.append(dict(role=role, content=clean_content(m.get("content")),
+                             model=_str(m.get("model")), created_at=_ts(m.get("timestamp")),
+                             uuid=source_id, meta=meta, files=files))
+    return dict(system=_str(chat.get("system")) or _str(params.get("system")),
+                created=created, updated=_ts(item.get("updated_at")) or created,
+                raw=json.dumps(item), messages=messages, missing=missing)
+
+
 def import_chats(db: DB, items: list[dict], uploads: Path | None, *, update=False,
                  log=print) -> dict:
     stats = {"imported": 0, "updated": 0, "skipped": 0, "empty": 0, "missing_files": 0,
-             "summaries": 0}
+             "summaries": 0, "failed": 0}
     for item in items:
-        oid = item.get("id") or chat_body(item).get("id")
+        oid = _str(item.get("id")) or _str(chat_body(item).get("id"))
         title = chat_title(item)
         existing = db.find_chat_by_source(SOURCE, oid) if oid else None
         branch = active_branch(item)
         summary, covered = branch_summary(branch)
+        covered = _str(covered)
         if existing and not update:
             stats["skipped"] += 1
             # Older amoeba versions didn't import summaries: fill them in.
@@ -265,53 +328,32 @@ def import_chats(db: DB, items: list[dict], uploads: Path | None, *, update=Fals
         if not branch:
             stats["empty"] += 1
             continue
+        try:
+            chat = _prepare_chat(item, branch, uploads, title, log)
+        except Exception as e:  # the file may contain anything: skip this chat, keep going
+            stats["failed"] += 1
+            log(safe(f"  ! {title!r}: skipped, unreadable chat data ({e.__class__.__name__})"))
+            continue
 
-        chat = chat_body(item)
-        params = chat.get("params") if isinstance(chat.get("params"), dict) else {}
-        system = chat.get("system") or params.get("system") or None
-        created = _ts(item.get("created_at")) or _ts(chat.get("timestamp")) or time.time()
-        updated = _ts(item.get("updated_at")) or created
         if existing:
             # Replace the messages but keep the chat itself (its number, chat-only memories).
             chat_id = existing["id"]
             db.delete_messages(chat_id)
-            db.update_chat(chat_id, title=title, system_prompt=system, created_at=created,
-                           updated_at=updated, raw=json.dumps(item), context_start_id=0)
+            db.update_chat(chat_id, title=title, system_prompt=chat["system"],
+                           created_at=chat["created"], updated_at=chat["updated"],
+                           raw=chat["raw"], context_start_id=0)
             db.set_summary(chat_id, None, 0)
         else:
-            chat_id = db.create_chat(title, system, uuid=oid, created_at=created, updated_at=updated,
-                                     source=SOURCE, source_id=oid, raw=json.dumps(item))
-        for m in branch:
-            role = m.get("role")
-            if role not in ("user", "assistant"):
-                continue
-            meta = {"source_id": m.get("id")}
-            for key in ("usage", "error"):
-                if m.get(key):
-                    meta[key] = m[key]
-            mid = db.add_message(
-                chat_id, role, clean_content(m.get("content")), model=m.get("model"),
-                created_at=_ts(m.get("timestamp")), uuid=m.get("id"), meta=meta, touch=False,
-            )
-            for f in m.get("files") or []:
-                if not isinstance(f, dict):
-                    continue
-                name, mime, data = _file_bytes(f, uploads)
-                fmeta = {"openwebui_file": {k: v for k, v in f.items() if k != "url" or
-                                            not str(v).startswith("data:")}}
-                if data is None:
-                    stats["missing_files"] += 1
-                    kind = "image" if (mime or "").startswith("image/") or f.get("type") == "image" else "text"
-                    db.add_attachment(mid, kind, name, mime or "", meta=fmeta)
-                    log(safe(f"  ! {title!r}: attachment {name} not found, kept as a placeholder"))
-                    continue
-                try:
-                    att = from_bytes(name, data, mime)
-                except AttachError as e:
-                    log(safe(f"  ! {title!r}: skipped attachment {name}: {e}"))
-                    continue
-                db.add_attachment(mid, att.kind, att.name, att.mime, data=att.data, text=att.text,
-                                  meta=fmeta)
+            chat_id = db.create_chat(title, chat["system"], uuid=oid, created_at=chat["created"],
+                                     updated_at=chat["updated"], source=SOURCE, source_id=oid,
+                                     raw=chat["raw"])
+        for m in chat["messages"]:
+            mid = db.add_message(chat_id, m["role"], m["content"], model=m["model"],
+                                 created_at=m["created_at"], uuid=m["uuid"], meta=m["meta"],
+                                 touch=False)
+            for f in m["files"]:
+                db.add_attachment(mid, f.pop("kind"), f.pop("name"), f.pop("mime"), **f)
+        stats["missing_files"] += chat["missing"]
         if _apply_summary(db, chat_id, summary, covered):
             stats["summaries"] += 1
         stats["updated" if existing else "imported"] += 1
@@ -321,14 +363,15 @@ def import_chats(db: DB, items: list[dict], uploads: Path | None, *, update=Fals
 def import_memories(db: DB, rows: list[dict]) -> dict:
     stats = {"imported": 0, "skipped": 0}
     for r in rows:
-        content = (r.get("content") or "").strip()
-        if (not content or db.find_memory_by_source(SOURCE, r.get("id"))
-                or db.memory_was_deleted(SOURCE, r.get("id"))):
+        content = (_str(r.get("content")) or "").strip()
+        rid = _str(r.get("id"))
+        if (not content or not rid or db.find_memory_by_source(SOURCE, rid)
+                or db.memory_was_deleted(SOURCE, rid)):
             stats["skipped"] += 1
             continue
         meta = {k: r.get(k) for k in ("type", "path") if r.get(k)}
-        db.add_memory(content, uuid=r.get("id"), created_at=_ts(r.get("created_at")),
-                      updated_at=_ts(r.get("updated_at")), source=SOURCE, source_id=r.get("id"),
+        db.add_memory(content, uuid=rid, created_at=_ts(r.get("created_at")),
+                      updated_at=_ts(r.get("updated_at")), source=SOURCE, source_id=rid,
                       meta=meta)
         stats["imported"] += 1
     return stats
