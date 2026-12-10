@@ -35,9 +35,14 @@ Install it as a command available everywhere (recommended):
 ```bash
 uv python install 3.11    # only if you don't have Python 3.11 or newer yet
 cd ~/Projects/amoeba
-uv tool install --editable .
+uv tool install --editable . --force \
+  -c <(uv export --frozen --no-dev --no-emit-project --no-hashes --quiet)
 amoeba --help
 ```
+
+The `-c <(uv export …)` part installs exactly the dependency versions in `uv.lock`, the
+ones CI checks for known vulnerabilities; a plain `uv tool install` would pick the newest
+versions instead. Run the same command again after an update that changes dependencies.
 
 `--editable` means changes to the source take effect without reinstalling. To remove it:
 `uv tool uninstall amoeba`.
@@ -45,7 +50,7 @@ amoeba --help
 Or run it from the project directory without installing:
 
 ```bash
-uv sync
+uv sync --locked
 uv run amoeba
 ```
 
