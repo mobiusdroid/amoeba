@@ -191,6 +191,56 @@ def chat_body(item: dict) -> dict:
     return item.get("chat") if isinstance(item.get("chat"), dict) else item
 
 
+def forget_message(raw: str, message_id: str) -> str | None:
+    """The stored original JSON of an imported chat (chats.raw) without one message and the
+    replies below it, or None if it doesn't contain that message. Deleting a message in
+    amoeba must also remove its text from this copy."""
+    try:
+        item = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(item, dict):
+        return None
+    body = chat_body(item)
+    history = body.get("history") if isinstance(body.get("history"), dict) else {}
+    msgs = history.get("messages") if isinstance(history.get("messages"), dict) else {}
+
+    def mid(key, m):
+        return m.get("id") if isinstance(m, dict) and isinstance(m.get("id"), str) else key
+
+    by_id = {mid(k, m): k for k, m in msgs.items()}
+    flat = body.get("messages") if isinstance(body.get("messages"), list) else []
+    if message_id not in by_id and not any(mid(None, m) == message_id for m in flat):
+        return None
+
+    # The message and everything below it (replies in other branches hang off it too).
+    children: dict = {}
+    for k, m in msgs.items():
+        if isinstance(m, dict) and isinstance(m.get("parentId"), str):
+            children.setdefault(m["parentId"], []).append(mid(k, m))
+    gone, todo = set(), [message_id]
+    while todo:
+        x = todo.pop()
+        if x not in gone:
+            gone.add(x)
+            todo += children.get(x, [])
+
+    parent = msgs.get(by_id.get(message_id), {})
+    parent = parent.get("parentId") if isinstance(parent, dict) else None
+    parent = parent if isinstance(parent, str) else None
+    for x in gone:
+        msgs.pop(by_id.get(x), None)
+    for m in msgs.values():
+        if isinstance(m, dict) and isinstance(m.get("childrenIds"), list):
+            m["childrenIds"] = [c for c in m["childrenIds"]
+                                if not (isinstance(c, str) and c in gone)]
+    if isinstance(history.get("currentId"), str) and history["currentId"] in gone:
+        history["currentId"] = parent if parent in by_id and parent not in gone else None
+    if flat:
+        body["messages"] = [m for m in flat if mid(None, m) not in gone]
+    return json.dumps(item)
+
+
 def chat_title(item: dict) -> str:
     return _str(item.get("title")) or _str(chat_body(item).get("title")) or "Untitled"
 

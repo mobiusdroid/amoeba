@@ -258,8 +258,17 @@ class DB:
         ).fetchall()
 
     def delete_message(self, message_id: int):
+        from amoeba.openwebui import forget_message   # (openwebui imports this module)
+        row = self.con.execute(
+            "SELECT m.meta, c.id AS chat_id, c.raw FROM messages m JOIN chats c ON c.id = m.chat_id"
+            " WHERE m.id = ?", (message_id,)).fetchone()
+        source_id = load_meta(row).get("source_id") if row and row["raw"] else None
+        raw = forget_message(row["raw"], source_id) if isinstance(source_id, str) else None
         with self.con:
             self.con.execute("DELETE FROM messages WHERE id = ?", (message_id,))
+            if raw is not None:
+                # An imported message is also in the chat's stored original JSON.
+                self.con.execute("UPDATE chats SET raw = ? WHERE id = ?", (raw, row["chat_id"]))
 
     # -- attachments -------------------------------------------------------
     def add_attachment(self, message_id: int, kind: str, name: str, mime: str, *,
