@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ipaddress
 import json
+import math
 import os
 import sys
 from collections.abc import Iterator
@@ -17,15 +18,37 @@ class ServerError(Exception):
     pass
 
 
+def _error_message(err) -> str:
+    if isinstance(err, dict):
+        message = err.get("message")
+        return message if isinstance(message, str) and message else json.dumps(err)[:500]
+    return str(err)[:500]
+
+
 def _error_text(response: httpx.Response) -> str:
     try:
         data = response.json()
-        err = data.get("error", data)
-        if isinstance(err, dict):
-            return err.get("message") or json.dumps(err)
-        return str(err)
     except ValueError:
         return response.text[:500] or response.reason_phrase
+    return _error_message(data.get("error", data) if isinstance(data, dict) else data)
+
+
+# The server's JSON is checked before use: anything answering at server_url (a wrong port,
+# a proxy, a misbehaving server) must not be able to crash amoeba with an unexpected shape.
+def _is_number(value) -> bool:
+    return (isinstance(value, (int, float)) and not isinstance(value, bool)
+            and math.isfinite(value))
+
+
+def _numbers(value) -> dict:
+    """The finite numeric fields of a JSON object (an empty dict for anything else)."""
+    if not isinstance(value, dict):
+        return {}
+    return {k: v for k, v in value.items() if isinstance(k, str) and _is_number(v)}
+
+
+def _positive_int(value) -> int:
+    return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else 0
 
 
 def is_local(url: str) -> bool:
@@ -82,7 +105,12 @@ class Client:
                 elif r.status_code != 200:
                     self.props_error = f"/props returned {r.status_code}: {_error_text(r)}"
                 else:
-                    self._props = r.json()
+                    props = r.json()
+                    if isinstance(props, dict):
+                        self._props = props
+                    else:
+                        self.props_error = ("/props returned an unexpected response; is server_url"
+                                            " a llama-server?")
             except httpx.HTTPError as e:
                 self.props_error = f"cannot reach {self.cfg.server_url} ({e.__class__.__name__})"
             except ValueError:
@@ -90,17 +118,24 @@ class Client:
         return self._props
 
     def n_ctx(self) -> int:
+        """The server's context size, or 0 if it doesn't report a usable one."""
         p = self.props()
-        return int(p.get("default_generation_settings", {}).get("n_ctx") or p.get("n_ctx") or 0)
+        settings = p.get("default_generation_settings")
+        from_settings = settings.get("n_ctx") if isinstance(settings, dict) else None
+        return _positive_int(from_settings) or _positive_int(p.get("n_ctx"))
 
     def vision(self) -> bool | None:
         """True/False if the server reports it, None if unknown."""
         modalities = self.props().get("modalities")
-        return None if modalities is None else bool(modalities.get("vision"))
+        if not isinstance(modalities, dict):
+            return None
+        vision = modalities.get("vision", False)
+        return vision if isinstance(vision, bool) else None
 
     def model_name(self) -> str:
         p = self.props()
-        name = p.get("model_alias") or p.get("model_path") or ""
+        name = next((v for v in (p.get("model_alias"), p.get("model_path"))
+                     if isinstance(v, str) and v), "")
         return os.path.basename(name) if name else (self.cfg.model or "")
 
     # -- chat --------------------------------------------------------------
@@ -132,21 +167,25 @@ class Client:
                     chunk = json.loads(data)
                 except ValueError:
                     continue
+                if not isinstance(chunk, dict):
+                    continue
                 if "error" in chunk:
-                    err = chunk["error"]
-                    raise ServerError(err.get("message", str(err)) if isinstance(err, dict) else str(err))
-                if chunk.get("prompt_progress"):
-                    yield "progress", chunk["prompt_progress"]
-                for choice in chunk.get("choices") or []:
-                    delta = choice.get("delta") or {}
-                    if delta.get("reasoning_content"):
+                    raise ServerError(_error_message(chunk["error"]))
+                progress = _numbers(chunk.get("prompt_progress"))
+                if progress:
+                    yield "progress", progress
+                choices = chunk.get("choices")
+                for choice in choices if isinstance(choices, list) else []:
+                    if not isinstance(choice, dict):
+                        continue
+                    delta = choice.get("delta")
+                    delta = delta if isinstance(delta, dict) else {}
+                    if isinstance(delta.get("reasoning_content"), str) and delta["reasoning_content"]:
                         yield "reasoning", delta["reasoning_content"]
-                    if delta.get("content"):
+                    if isinstance(delta.get("content"), str) and delta["content"]:
                         yield "content", delta["content"]
-                    if choice.get("finish_reason"):
+                    if isinstance(choice.get("finish_reason"), str) and choice["finish_reason"]:
                         finish = choice["finish_reason"]
-                if chunk.get("timings"):
-                    timings = chunk["timings"]
-                if chunk.get("usage"):
-                    usage = chunk["usage"]
+                timings = _numbers(chunk.get("timings")) or timings
+                usage = _numbers(chunk.get("usage")) or usage
         yield "done", {"timings": timings, "usage": usage, "finish_reason": finish}
