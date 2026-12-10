@@ -87,6 +87,7 @@ Environment variables override the file:
 | `AMOEBA_URL` | `server_url` |
 | `AMOEBA_API_KEY` | `api_key` (falls back to `LLAMA_ARG_API_KEY` if neither is set) |
 | `AMOEBA_CONFIG` | which config file to use |
+| `AMOEBA_OPENWEBUI_KEY` | Open WebUI API key for `export memories --to-openwebui` |
 
 **Your llama-server requires an API key.** Without one you'll see
 `server requires an API key` at startup. Put it in `api_key` or export
@@ -204,7 +205,7 @@ amoeba export chats --chat 3 --chat 7       # specific chats
 amoeba export chats --format jsonl          # one chat per line, OpenAI message format
 amoeba export chats --format markdown -o ~/chat-archive   # .md files + images
 amoeba export memories                      # memories as JSON
-amoeba export memories --to-openwebui http://localhost:8080 --key sk-...
+amoeba export memories --to-openwebui http://localhost:8080   # asks for the API key
 amoeba backup                               # one-file copy of the whole database
 ```
 
@@ -216,7 +217,8 @@ amoeba backup                               # one-file copy of the whole databas
   the message so the content isn't lost.
 - **Memories → Open WebUI:** Open WebUI can't import memories from a file, so
   `--to-openwebui` adds them through its API, skipping ones that already exist. Create an
-  API key in Open WebUI under *Settings > Account*.
+  API key in Open WebUI under *Settings > Account*; amoeba asks for it, or reads
+  `AMOEBA_OPENWEBUI_KEY`. (`--key` works too, but leaves the key in your shell history.)
 - **JSONL** is the generic format most other tools can read. Images become `image_url`
   parts with data URLs.
 - **backup** copies the SQLite database, which contains every chat, attachment and memory.
@@ -248,7 +250,7 @@ amoeba backup                               # one-file copy of the whole databas
 ## Development
 
 ```bash
-uv run pytest            # the whole suite: ~180 tests, well under a second
+uv run pytest            # the whole test suite
 uv run pytest -k cache   # just the tests whose names match
 ```
 
