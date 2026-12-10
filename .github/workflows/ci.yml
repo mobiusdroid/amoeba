@@ -8,6 +8,15 @@ on:
 permissions:
   contents: read
 
+# Install this exact uv in every job and check its download. setup-uv only knows the
+# checksums of older uv releases, so without these it installs the newest uv unchecked.
+# The checksum is for uv-x86_64-unknown-linux-gnu.tar.gz (the runners are x86_64 Linux),
+# from https://github.com/astral-sh/uv/releases/download/<version>/<file>.sha256.
+# When upgrading uv, update both values together.
+env:
+  UV_VERSION: "0.13.1"
+  UV_SHA256: "eadd9d27c134ab5ac1ffd4473b97a741407f3ea238288f03121fc4deddf90220"
+
 jobs:
   pytest:
     runs-on: ubuntu-latest
@@ -19,6 +28,8 @@ jobs:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
         with:
+          version: ${{ env.UV_VERSION }}
+          checksum: ${{ env.UV_SHA256 }}
           python-version: ${{ matrix.python-version }}
           enable-cache: true
       - run: uv sync --locked
@@ -29,6 +40,9 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          checksum: ${{ env.UV_SHA256 }}
       - run: uv build
 
   pip-audit:
@@ -36,6 +50,9 @@ jobs:
     steps:
       - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
+        with:
+          version: ${{ env.UV_VERSION }}
+          checksum: ${{ env.UV_SHA256 }}
       # Audit exactly what uv.lock pins (dev tools included), checked by hash.
       - run: uv export --frozen --format requirements-txt --no-emit-project -o requirements.txt
       - run: uvx pip-audit@2.10.1 -r requirements.txt --require-hashes --disable-pip --progress-spinner off
