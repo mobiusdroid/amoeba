@@ -279,8 +279,10 @@ class Repl:
             if stripped.lower() in ("exit", "quit") and not self.pending:
                 break
             print()   # one blank line between the prompt and the response, and after it
+            command = stripped.startswith("/") and not stripped.startswith("//")
+            saved = None if command else self.db.message_count(self.chat_id)
             try:
-                if stripped.startswith("/") and not stripped.startswith("//"):
+                if command:
                     self.dispatch(stripped)
                 else:
                     self.send(stripped[1:] if stripped.startswith("//") else text.rstrip(),
@@ -289,11 +291,28 @@ class Repl:
                 break
             except KeyboardInterrupt:
                 print()
+            except Exception as e:
+                # A failing command (an unclosed quote in /file, /export to a folder you
+                # can't write to, ...) must not end the session; everything is saved already.
+                self.report_error(e, stripped.split()[0] if command else None,
+                                  unsaved=saved is not None
+                                  and self.db.message_count(self.chat_id) == saved,
+                                  typed=text.rstrip())
             print()
         if self.bg and self.bg["thread"].is_alive():
             self.bg["cancel"].set()
             self.bg["thread"].join(timeout=5)
         self.cleanup_empty()
+
+    def report_error(self, e: Exception, command: str | None, unsaved: bool, typed: str):
+        what = f"{command} failed" if command else "sending failed"
+        detail = str(e) or e.__class__.__name__
+        print(red(f"! {what}: {safe(detail)}"))
+        if unsaved:
+            self.next_default = typed
+            print(dim("your message wasn't sent; it is back in the prompt"))
+        elif command is None:
+            print(dim("your message is saved; /retry to try again"))
 
     def prompt_message(self) -> FormattedText:
         tags = []
