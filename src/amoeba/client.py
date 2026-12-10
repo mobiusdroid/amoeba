@@ -39,14 +39,19 @@ def is_local(url: str) -> bool:
         return False
 
 
+_warned_unencrypted: set[str] = set()
+
+
 def http_client(url: str, key: str, **kw) -> httpx.Client:
     """An httpx client that sends `key` as a bearer token.
 
     A server on this machine is reached directly, never through an HTTP(S)_PROXY from the
     environment (which would see the key). A key sent unencrypted to another machine gets
-    a warning."""
+    a warning, once per URL: clients are also created by background compaction, where
+    a repeat would land in the middle of the input line."""
     local = is_local(url)
-    if key and not local and httpx.URL(url).scheme == "http":
+    if key and not local and httpx.URL(url).scheme == "http" and url not in _warned_unencrypted:
+        _warned_unencrypted.add(url)
         print(f"amoeba: warning: the API key is sent unencrypted to {url}; use https:// for"
               " a server on another machine", file=sys.stderr)
     headers = {"Authorization": f"Bearer {key}"} if key else {}

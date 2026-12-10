@@ -171,6 +171,11 @@ def test_is_local(url, local):
     assert is_local(url) is local
 
 
+@pytest.fixture(autouse=True)
+def _fresh_warnings(monkeypatch):
+    monkeypatch.setattr("amoeba.client._warned_unencrypted", set())
+
+
 def test_local_server_skips_proxies_and_remote_http_warns(capsys, monkeypatch):
     monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:3128")
     with http_client("http://127.0.0.1:9931", "k") as c:
@@ -202,3 +207,11 @@ def test_hidden_characters_outside_code_are_kept():
     family = "👨‍👩‍👧"                    # emoji joined with zero-width joiners
     assert family in render(f"my {family}")
     assert "⟨" not in render("normal text and `code`\n```\nplain code\n```")
+
+
+def test_unencrypted_warning_is_shown_once_per_url(capsys):
+    for _ in range(3):                       # e.g. the chat, then background compactions
+        http_client("http://192.168.1.5:9931", "k").close()
+    assert capsys.readouterr().err.count("unencrypted") == 1
+    http_client("http://192.168.1.6:9931", "k").close()
+    assert capsys.readouterr().err.count("unencrypted") == 1
