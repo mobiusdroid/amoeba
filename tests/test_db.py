@@ -12,7 +12,7 @@ from amoeba.db import DB, load_meta
 def test_schema_version_and_reopen(tmp_path):
     path = tmp_path / "sub" / "chat.db"            # parent directory is created
     d = DB(path)
-    assert d.con.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert d.con.execute("PRAGMA user_version").fetchone()[0] == 3
     chat_id = d.create_chat("kept")
     d.close()
     d = DB(path)                                  # reopening must not re-run migrations
@@ -162,3 +162,126 @@ def test_delete_messages_and_backup(db, tmp_path):
     copy = DB(tmp_path / "copy.db")
     assert [m["content"] for m in copy.messages(chat_id)] == ["x"]
     copy.close()
+
+
+# -- deleted data is really gone ------------------------------------------------------
+SECRETS = ("SECRETMSG", "secretmsg", "SECRETMEM", "SECRETCHAT")   # lowercase: search index
+
+
+def _leftovers(*paths) -> set[str]:
+    found = set()
+    for p in paths:
+        if p.exists():
+            data = p.read_bytes().decode("latin-1")
+            found |= {s for s in SECRETS if s in data}
+    return found
+
+
+def _add_secrets(d: DB) -> int:
+    chat = d.create_chat("SECRETCHAT title")
+    d.add_message(chat, "user", "my pin is SECRETMSG " + "pad " * 300)
+    d.add_memory("SECRETMEM lives at 12 Example St")
+    d.con.execute("PRAGMA wal_checkpoint(TRUNCATE)")   # as if written long ago
+    return chat
+
+
+def test_deleted_text_is_gone_from_the_file_and_backups(tmp_path):
+    path = tmp_path / "chat.db"
+    d = DB(path)
+    keep = d.create_chat("kept")
+    d.add_message(keep, "user", "ordinary words")
+    chat = _add_secrets(d)
+    d.delete_chat(chat)
+    d.delete_memory(d.memories(all_chats=True)[0]["id"])
+    d.backup(tmp_path / "backup.db")
+    assert [r["chat_id"] for r in d.search("ordinary")] == [keep]   # search still works
+    assert d.search("secretmsg") == []
+    d.close()
+    assert _leftovers(path, tmp_path / "chat.db-wal", tmp_path / "backup.db") == set()
+
+
+def test_deleted_message_is_gone(tmp_path):
+    path = tmp_path / "chat.db"
+    d = DB(path)
+    chat = d.create_chat("t")
+    mid = d.add_message(chat, "user", "SECRETMSG " + "pad " * 300)
+    d.con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    d.delete_message(mid)
+    d.close()
+    assert _leftovers(path) == set()
+
+
+def _old_database_with_deleted_text(path):
+    """A version-2 database (before secure delete) whose deleted text is still in the file."""
+    d = DB(path)
+    d.con.execute("PRAGMA secure_delete = OFF")
+    with d.con:
+        d.con.execute("INSERT INTO messages_fts(messages_fts, rank) VALUES ('secure-delete', 0)")
+    chat = _add_secrets(d)
+    d.delete_chat(chat)
+    d.delete_memory(d.memories(all_chats=True)[0]["id"])
+    d.con.execute("PRAGMA user_version = 2")
+    d.con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    d.con.close()
+    assert _leftovers(path) == set(SECRETS)         # the problem being fixed
+
+
+def test_upgrading_scrubs_text_deleted_earlier(tmp_path):
+    path = tmp_path / "chat.db"
+    _old_database_with_deleted_text(path)
+    d = DB(path)
+    assert d.con.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert d.get_state("scrub_pending") is None
+    d.close()
+    assert _leftovers(path, tmp_path / "chat.db-wal") == set()
+
+
+class _NoVacuum:
+    """A connection whose VACUUM fails, as when another amoeba is using the file."""
+    def __init__(self, con):
+        self._con = con
+
+    def execute(self, sql, *args):
+        if sql == "VACUUM":
+            raise sqlite3.OperationalError("database is locked")
+        return self._con.execute(sql, *args)
+
+    def __getattr__(self, name):
+        return getattr(self._con, name)
+
+    def __enter__(self):
+        return self._con.__enter__()
+
+    def __exit__(self, *exc):
+        return self._con.__exit__(*exc)
+
+
+def test_a_scrub_that_cannot_run_now_is_tried_again(tmp_path, monkeypatch):
+    path = tmp_path / "chat.db"
+    _old_database_with_deleted_text(path)
+    monkeypatch.setattr(DB, "_scrub", lambda self: None)     # the first open can't scrub
+    d = DB(path)
+    monkeypatch.undo()
+    d.con = _NoVacuum(d.con)
+    d._scrub()
+    assert d.get_state("scrub_pending") == "1"
+    d.con = d.con._con
+    d.close()
+    d = DB(path)                                               # the next open does it
+    assert d.get_state("scrub_pending") is None
+    d.close()
+    assert _leftovers(path) == set()
+
+
+def test_close_does_not_wait_for_other_readers(tmp_path):
+    import time
+    path = tmp_path / "chat.db"
+    d = DB(path)
+    d.add_memory("x")
+    other = sqlite3.connect(path)
+    other.execute("BEGIN")
+    other.execute("SELECT * FROM memories").fetchall()   # holds a read snapshot
+    start = time.monotonic()
+    d.close()
+    assert time.monotonic() - start < 5
+    other.close()

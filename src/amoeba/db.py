@@ -89,7 +89,13 @@ MIGRATIONS = [
         created_at REAL NOT NULL
     );
     """,
+    # Before secure delete was turned on, deleted messages stayed in the search index;
+    # rebuilding it from the messages that still exist drops them (VACUUM follows, below).
+    """
+    INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');
+    """,
 ]
+SCRUB_VERSION = 3    # upgrading past this version scrubs what was deleted before it
 
 
 def new_uuid() -> str:
@@ -116,8 +122,13 @@ class DB:
         self.con = sqlite3.connect(path, timeout=30)
         self.con.row_factory = sqlite3.Row
         self.con.execute("PRAGMA foreign_keys = ON")
+        # Deleted chats, messages and memories are overwritten, not just marked as free
+        # space: otherwise their text stays readable in the file and in every backup.
+        self.con.execute("PRAGMA secure_delete = ON")
         self.con.execute("PRAGMA journal_mode = WAL")
         version = self.con.execute("PRAGMA user_version").fetchone()[0]
+        if 0 < version < SCRUB_VERSION:
+            self.set_state("scrub_pending", "1")
         if version == 0:
             self.con.executescript(SCHEMA)
             version = 1
@@ -125,8 +136,44 @@ class DB:
         for i, script in enumerate(MIGRATIONS[version - 1:], start=version):
             self.con.executescript("BEGIN;" + script + f"PRAGMA user_version = {i + 1}; COMMIT;")
         self.con.commit()
+        self._fts_secure_delete()
+        if self.get_state("scrub_pending"):
+            self._scrub()
+
+    def _scrub(self):
+        """Rewrite the file without its free space, which can hold text deleted before secure
+        delete was on. If another amoeba has the file open it can't be done now; it is tried
+        again next time."""
+        try:
+            self.con.execute("VACUUM")
+        except sqlite3.OperationalError:
+            return
+        with self.con:
+            self.con.execute("DELETE FROM state WHERE key = 'scrub_pending'")
+        self.con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+
+    def _fts_secure_delete(self):
+        """Make the search index really remove the words of deleted messages (by default it
+        only marks them deleted). Needs SQLite 3.44+; older versions go on without it."""
+        row = self.con.execute(
+            "SELECT v FROM messages_fts_config WHERE k = 'secure-delete'").fetchone()
+        if row and row[0] == 1:
+            return
+        try:
+            with self.con:
+                self.con.execute(
+                    "INSERT INTO messages_fts(messages_fts, rank) VALUES ('secure-delete', 1)")
+        except sqlite3.OperationalError:
+            pass
 
     def close(self):
+        try:
+            # Empty the write-ahead log, which can still hold copies of deleted pages. Don't
+            # wait for other connections (background compaction, another amoeba) to finish.
+            self.con.execute("PRAGMA busy_timeout = 100")
+            self.con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            pass
         self.con.close()
 
     # -- helpers -----------------------------------------------------------
