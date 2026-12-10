@@ -33,6 +33,7 @@ export to Open WebUI.
 Install it as a command available everywhere (recommended):
 
 ```bash
+uv python install 3.11    # only if you don't have Python 3.11 or newer yet
 cd ~/Projects/amoeba
 uv tool install --editable .
 amoeba --help
