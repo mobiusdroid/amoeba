@@ -99,3 +99,32 @@ def test_ctrl_c_and_quit_still_work():
     r.commands["boom"] = boom
     r.run()
     assert r.session.inputs == ["never reached"]
+
+
+ESC = "\x1b]52;c;eHg=\x07"
+
+
+@pytest.mark.parametrize("line", [f"/nosuch{ESC}", f"/boom{ESC} x"])
+def test_typed_command_names_are_cleaned(capsys, line):
+    r = make_repl([line, "/quit"])
+
+    def boom(arg):
+        raise ValueError("x")
+    r.commands[f"boom{ESC}".lower()] = boom
+    r.run()
+    out = capsys.readouterr().out
+    assert "\x1b]52" not in out and ("unknown command" in out or "failed" in out)
+
+
+def test_image_and_export_paths_are_cleaned(capsys, tmp_path, monkeypatch):
+    from amoeba.db import DB
+    monkeypatch.chdir(tmp_path)
+    (tmp_path / f"note{ESC}.txt").write_text("text, not an image")
+    r = make_repl([f"/image 'note{ESC}.txt'", f"/export jsonl 'out{ESC}.jsonl'", "/quit"])
+    r.db = DB(tmp_path / "chat.db")
+    r.chat_id = r.db.create_chat("t")
+    r.commands.update(image=r.cmd_image, export=r.cmd_export)
+    r.run()
+    out = capsys.readouterr().out
+    assert "is not an image" in out and "exported to" in out
+    assert "\x1b]52" not in out

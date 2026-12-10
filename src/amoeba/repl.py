@@ -306,7 +306,7 @@ class Repl:
         self.cleanup_empty()
 
     def report_error(self, e: Exception, command: str | None, unsaved: bool, typed: str):
-        what = f"{command} failed" if command else "sending failed"
+        what = f"{safe(command)} failed" if command else "sending failed"
         detail = str(e) or e.__class__.__name__
         print(red(f"! {what}: {safe(detail)}"))
         if unsaved:
@@ -336,7 +336,7 @@ class Repl:
         name, arg = m.group(1).lower(), m.group(2).strip()
         handler = self.commands.get(name)
         if not handler:
-            print(red(f"unknown command /{name}") + dim("  (/help lists commands; start with // to send a message beginning with '/')"))
+            print(red(f"unknown command /{safe(name)}") + dim("  (/help lists commands; start with // to send a message beginning with '/')"))
             return
         if name not in self.SAFE_DURING_BACKGROUND and not (name == "summary" and not arg) \
                 and name not in ("quit", "exit", "q"):
@@ -803,7 +803,7 @@ class Repl:
             for path in shlex.split(arg):
                 a = att.from_path(path)
                 if a.kind != "image":
-                    print(red(f"! {path} is not an image (use /file for documents)"))
+                    print(red(f"! {safe(path)} is not an image (use /file for documents)"))
                     continue
                 self._add_pending(a)
         except AttachError as e:
@@ -1025,7 +1025,7 @@ class Repl:
                    "jsonl": f"chat-{self.chat_id}.jsonl"}[fmt]
         out = Path(parts[1] if len(parts) > 1 else default).expanduser()
         getattr(exporters, f"export_{fmt}")(self.db, [self.chat_id], out)
-        print(dim(f"exported to {out.resolve()}"))
+        print(dim(f"exported to {safe(str(out.resolve()))}"))
 
     def cmd_info(self, arg):
         self.client.props(refresh=True)
