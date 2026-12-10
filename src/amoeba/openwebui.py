@@ -28,9 +28,12 @@ from amoeba.wrap import safe
 
 SOURCE = "openwebui"
 
-_DETAILS_RE = re.compile(
-    r'<details\s+type="(?:reasoning|tool_calls|code_interpreter)"[^>]*>.*?</details>\s*', re.S
-)
+# The start of a <details> block Open WebUI adds for reasoning and tool calls. Only this
+# fixed prefix is matched with a regex; the rest is found with str.find, so cleaning takes
+# linear time even on hostile input (a regex for the whole block takes quadratic time
+# when opening tags have no closing tag).
+_DETAILS_OPEN = re.compile(r'<details\s+type="(?:reasoning|tool_calls|code_interpreter)"')
+_SPACE = re.compile(r"\s*")
 _DATA_URL_RE = re.compile(r"^data:([^;,]+)?(;base64)?,(.*)$", re.S)
 
 
@@ -219,7 +222,27 @@ def clean_content(content) -> str:
                             if isinstance(p, dict) and isinstance(p.get("text"), str))
     if not isinstance(content, str):
         return ""
-    return _DETAILS_RE.sub("", content).strip()
+    return _strip_details(content).strip()
+
+
+def _strip_details(text: str) -> str:
+    """Remove <details type="reasoning|tool_calls|code_interpreter" ...>…</details> blocks
+    and the whitespace after them."""
+    out, pos = [], 0
+    while (start := text.find("<details", pos)) >= 0:
+        m = _DETAILS_OPEN.match(text, start)
+        if not m:
+            out.append(text[pos:start + 8])
+            pos = start + 8
+            continue
+        gt = text.find(">", m.end())
+        close = text.find("</details>", gt + 1) if gt >= 0 else -1
+        if close < 0:
+            break       # no complete block here, so none further on either
+        out.append(text[pos:start])
+        pos = _SPACE.match(text, close + len("</details>")).end()
+    out.append(text[pos:])
+    return "".join(out)
 
 
 TOO_LARGE = f"larger than {MAX_FILE_BYTES // (1024 * 1024)} MB"

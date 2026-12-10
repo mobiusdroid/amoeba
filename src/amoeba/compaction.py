@@ -14,7 +14,6 @@ suggestions for the user to approve with /review.
 
 from __future__ import annotations
 
-import re
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
@@ -46,8 +45,49 @@ SUMMARY:
 NEW MEMORIES:
 <the list, or NONE>"""
 
-_MEM_HEADING = re.compile(r"^[\s#*_]*NEW MEMORIES[\s*_]*:?[\s*_]*$", re.I | re.M)
-_SUM_HEADING = re.compile(r"^[\s#*_]*SUMMARY[\s*_]*:?[\s*_]*\n", re.I)
+# The reply's headings ("SUMMARY:", "## New memories", "**NEW MEMORIES:**") are found by
+# plain string scanning: the model's reply can be anything, and the regexes used before
+# took quadratic time on some inputs (thousands of blank lines, a heading followed by
+# many spaces). Lines made only of decoration (#, *, _, blanks) next to a heading count
+# as part of it, as they did with the regexes.
+
+def _deco(text: str, chars: str = "#*_") -> bool:
+    return all(c.isspace() or c in chars for c in text)
+
+
+def _is_heading(line: str, word: str) -> bool:
+    """True for a line like "NEW MEMORIES:", "## Summary" or "**SUMMARY:**"."""
+    i, j = 0, len(line)
+    while i < j and (line[i].isspace() or line[i] in "#*_"):
+        i += 1
+    while j > i and (line[j - 1].isspace() or line[j - 1] in "*_"):
+        j -= 1
+    if j > i and line[j - 1] == ":":
+        j -= 1
+        while j > i and (line[j - 1].isspace() or line[j - 1] in "*_"):
+            j -= 1
+    return line[i:j].upper() == word
+
+
+def _drop_summary_heading(text: str) -> str:
+    """Remove a leading SUMMARY heading, with the decoration lines around it."""
+    p, n = 0, len(text)
+    while p < n and (text[p].isspace() or text[p] in "#*_"):
+        p += 1
+    if text[p:p + 7].upper() != "SUMMARY":
+        return text
+    # After the word: blanks, * and _ (across lines) with at most one colon. The heading
+    # ends at the last newline in that stretch; without one it isn't a heading.
+    colon, last_newline = False, -1
+    for q in range(p + 7, n):
+        c = text[q]
+        if c == ":" and not colon:
+            colon = True
+        elif c == "\n":
+            last_newline = q
+        elif not (c.isspace() or c in "*_"):
+            break
+    return text[last_newline + 1:] if last_newline >= 0 else text
 
 
 @dataclass
@@ -63,9 +103,16 @@ class Cancelled(Exception):
 
 
 def parse(text: str) -> tuple[str, list[str]]:
-    m = _MEM_HEADING.search(text)
-    summary_part, mem_part = (text[:m.start()], text[m.end():]) if m else (text, "")
-    summary = _SUM_HEADING.sub("", summary_part.strip(), count=1).strip()
+    lines = text.split("\n")
+    at = next((i for i, ln in enumerate(lines) if _is_heading(ln, "NEW MEMORIES")), None)
+    if at is None:
+        summary_part, mem_part = text, ""
+    else:
+        start = at
+        while start > 0 and _deco(lines[start - 1]):
+            start -= 1
+        summary_part, mem_part = "\n".join(lines[:start]), "\n".join(lines[at + 1:])
+    summary = _drop_summary_heading(summary_part.strip()).strip()
     memories = [ln.strip()[2:].strip() for ln in mem_part.splitlines()
                 if ln.strip().startswith(("- ", "* "))]
     return summary, [x for x in memories if x and x.upper() != "NONE"]
