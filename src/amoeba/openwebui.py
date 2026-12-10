@@ -516,18 +516,51 @@ def export_chat(db: DB, chat_id: int) -> dict:
     return item
 
 
+class PushError(Exception):
+    pass
+
+
 def push_memories(url: str, key: str, contents: list[str], log=print) -> dict:
-    """Add memories to a running Open WebUI via its API, skipping exact duplicates."""
-    stats = {"added": 0, "skipped": 0}
+    """Add memories to a running Open WebUI via its API, skipping exact duplicates.
+    Raises PushError (with the count added so far) on any failure."""
+    import httpx
+
     from amoeba.client import http_client
-    with http_client(url.rstrip("/"), key, timeout=30) as http:
-        r = http.get("/api/v1/memories/")
-        r.raise_for_status()
-        existing = {(m.get("content") or "").strip() for m in r.json()}
+    stats = {"added": 0, "skipped": 0}
+    url = url.rstrip("/")
+
+    def failed(what: str) -> PushError:
+        done = f" ({stats['added']} memories were added before this)" if stats["added"] else ""
+        return PushError(what + done)
+
+    with http_client(url, key, timeout=30) as http:
+        try:
+            r = http.get("/api/v1/memories/")
+            r.raise_for_status()
+            data = r.json()
+        except httpx.HTTPStatusError as e:
+            code = e.response.status_code
+            hint = ": check the API key" if code in (401, 403) else ""
+            raise failed(f"Open WebUI returned HTTP {code}{hint}") from None
+        except httpx.HTTPError as e:
+            raise failed(f"cannot reach {url} ({e.__class__.__name__})") from None
+        except ValueError:
+            raise failed(f"{url} did not return JSON; is it Open WebUI?") from None
+        if not isinstance(data, list):
+            raise failed(f"unexpected response from {url}; is it Open WebUI?")
+        existing = {m["content"].strip() for m in data
+                    if isinstance(m, dict) and isinstance(m.get("content"), str)}
         for content in contents:
             if content.strip() in existing:
                 stats["skipped"] += 1
                 continue
-            http.post("/api/v1/memories/add", json={"content": content}).raise_for_status()
+            try:
+                http.post("/api/v1/memories/add", json={"content": content}).raise_for_status()
+            except httpx.HTTPStatusError as e:
+                raise failed(f"Open WebUI returned HTTP {e.response.status_code}"
+                             " while adding a memory") from None
+            except httpx.HTTPError as e:
+                raise failed(f"lost the connection to {url} ({e.__class__.__name__})") from None
+            existing.add(content.strip())
             stats["added"] += 1
     return stats

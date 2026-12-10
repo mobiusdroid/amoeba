@@ -223,7 +223,9 @@ amoeba backup                               # one-file copy of the whole databas
   WebUI keep their original file reference. Text files added in amoeba are inlined into
   the message so the content isn't lost.
 - **Memories → Open WebUI:** Open WebUI can't import memories from a file, so
-  `--to-openwebui` adds them through its API, skipping ones that already exist. Create an
+  `--to-openwebui` adds them through its API, skipping ones that already exist. Only
+  global memories are sent: Open WebUI has no per-chat memories, so a chat-only memory
+  would apply to every chat there (`--include-chat-memories` sends them anyway). Create an
   API key in Open WebUI under *Settings > Account*; amoeba asks for it, or reads
   `AMOEBA_OPENWEBUI_KEY`. (`--key` works too, but leaves the key in your shell history.)
 - **JSONL** is the generic format most other tools can read. Images become `image_url`

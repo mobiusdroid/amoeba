@@ -115,9 +115,25 @@ def cmd_export(args, cfg) -> int:
                 print("--to-openwebui needs an Open WebUI API key: set AMOEBA_OPENWEBUI_KEY"
                       " (Open WebUI: Settings > Account > API keys)", file=sys.stderr)
                 return 1
-            contents = [m["content"] for m in db.memories(all_chats=True)]
-            stats = openwebui.push_memories(args.to_openwebui, key, contents)
+            # Open WebUI has no per-chat memories: anything sent applies to every chat there,
+            # so memories kept to one chat stay behind unless asked for.
+            memories = db.memories(all_chats=True)
+            chat_only = [m for m in memories if m["chat_id"] is not None]
+            if not args.include_chat_memories:
+                memories = [m for m in memories if m["chat_id"] is None]
+            try:
+                stats = openwebui.push_memories(args.to_openwebui, key,
+                                                [m["content"] for m in memories])
+            except openwebui.PushError as e:
+                print(f"amoeba: {safe(str(e))}", file=sys.stderr)
+                return 1
             print(f"memories: {stats['added']} added to Open WebUI, {stats['skipped']} already there")
+            if chat_only and not args.include_chat_memories:
+                print(f"{len(chat_only)} chat-only memories were not sent (Open WebUI would apply"
+                      " them to every chat); --include-chat-memories sends them too")
+            elif chat_only:
+                print(f"(including {len(chat_only)} chat-only memories, which Open WebUI applies"
+                      " to every chat)")
             return 0
         out = Path(args.output or f"amoeba-memories-{stamp}.json").expanduser()
         exporters.export_memories(db, out)
@@ -174,7 +190,11 @@ def main(argv: list[str] | None = None) -> int:
                    help="chats format (default openwebui)")
     s.add_argument("--chat", type=int, action="append", help="chat number (repeatable; default all)")
     s.add_argument("-o", "--output", help="output file (directory for markdown)")
-    s.add_argument("--to-openwebui", metavar="URL", help="memories: add them to a running Open WebUI")
+    s.add_argument("--to-openwebui", metavar="URL",
+                   help="memories: add the global ones to a running Open WebUI")
+    s.add_argument("--include-chat-memories", action="store_true",
+                   help="with --to-openwebui: also send chat-only memories (Open WebUI has no"
+                        " per-chat memories, so they apply to every chat there)")
     s.add_argument("--key", help="Open WebUI API key for --to-openwebui (prefer the"
                    " AMOEBA_OPENWEBUI_KEY variable or the prompt: a key typed here is kept in"
                    " your shell history)")
