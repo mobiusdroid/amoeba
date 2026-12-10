@@ -15,6 +15,10 @@ opening fence, and printed a whole line at a time. Their lines are marked
 copying a code block from the terminal gives the code exactly, with no extra leading
 spaces. Indentation the fence itself had (a code block inside a list item) is removed from
 the code lines, as CommonMark does.
+
+In code (blocks and `inline`), invisible and text-direction characters are shown as
+markers like ⟨U+202E⟩: they could make code that is copied into a shell look different
+from what it does. Elsewhere they are kept (emoji and some scripts need them).
 """
 
 from __future__ import annotations
@@ -34,6 +38,16 @@ _FENCE = re.compile(r"\s*```")
 _RULE = re.compile(r"\s*([-*_])(\s*\1){2,}\s*")
 _BULLETS = "•◦▪"
 _ESCAPABLE = set("\\`*_{}[]()#+-.!|>~")
+# Invisible or direction-changing characters: bidi marks, embeddings, overrides and
+# isolates; zero-width and other invisible characters (incl. soft hyphen, Hangul fillers);
+# Unicode tag characters (can carry hidden ASCII).
+_HIDDEN = re.compile("[\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e"
+                     "\u2060-\u2064\u2066-\u2069\u3164\ufeff\U000e0000-\U000e007f]")
+
+
+def reveal(text: str) -> str:
+    """Code with its invisible/direction characters replaced by visible ⟨U+XXXX⟩ markers."""
+    return _HIDDEN.sub(lambda m: f"⟨U+{ord(m.group()):04X}⟩", text)
 
 RESET = "\x1b[0m"
 DEFAULT_CODE_THEME = "monokai"
@@ -168,7 +182,7 @@ class Renderer:
 
     def _end_code_line(self):
         """Print the finished code line, highlighted, for the Wrapper to leave as is."""
-        text, self.code_line = "".join(self.code_line), []
+        text, self.code_line = reveal("".join(self.code_line)), []
         if self.whole:
             self.pending_code.append(text)
         else:
@@ -301,7 +315,7 @@ class Renderer:
                 self.code = False
                 self.prev = "`"
             else:
-                self._emit(ch)
+                self._emit(reveal(ch))
             return
         if ch == "*":
             self.stars += 1

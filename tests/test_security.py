@@ -21,6 +21,12 @@ NASTY = [OSC52, "\x1b]0;title\x07", "\x1b]8;;https://evil.example\x1b\\x\x1b]8;;
          "\x1b[2J", "\x9b2J", "\r", "\x0e"]
 
 
+def streamed(text: str) -> str:
+    """Rendered one character at a time, as a streamed reply is."""
+    r = Renderer()
+    return "".join(r.feed(c) for c in text) + r.finish()
+
+
 def mode(path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
@@ -41,7 +47,7 @@ def test_safe_removes_control_characters_but_keeps_text():
                                       "```\n{}\n```", "> quote {}"])
 def test_model_text_cannot_send_escapes(seq, template):
     text = template.format(seq)
-    for out in (render(text), "".join(Renderer().feed(c) for c in text)):
+    for out in (render(text), streamed(text)):
         shown = wrap(out, 60, margin=3)
         # The only escapes left are the renderer's own colours (SGR); no control characters.
         leftover = re.sub(r"\x1b\[[0-9;]*m", "", shown)
@@ -179,3 +185,20 @@ def test_local_server_skips_proxies_and_remote_http_warns(capsys, monkeypatch):
     with http_client("http://192.168.1.5:9931", ""):
         pass
     assert capsys.readouterr().err == ""
+
+
+# -- invisible characters in code ----------------------------------------------------------
+
+@pytest.mark.parametrize("ch", ["‮", "⁦", "​", "‍", "⁠", "﻿",
+                                "­", "\U000e0041"])
+def test_hidden_characters_in_code_are_shown(ch):
+    marker = f"⟨U+{ord(ch):04X}⟩"
+    for text in (f"```sh\nrm x{ch}y\n```", f"```\nrm x{ch}y\n```", f"run `rm x{ch}y` now"):
+        for out in (render(text), streamed(text)):
+            assert ch not in out and marker in out, (text, out)
+
+
+def test_hidden_characters_outside_code_are_kept():
+    family = "👨‍👩‍👧"                    # emoji joined with zero-width joiners
+    assert family in render(f"my {family}")
+    assert "⟨" not in render("normal text and `code`\n```\nplain code\n```")
