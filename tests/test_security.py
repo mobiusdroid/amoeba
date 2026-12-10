@@ -215,3 +215,31 @@ def test_unencrypted_warning_is_shown_once_per_url(capsys):
     assert capsys.readouterr().err.count("unencrypted") == 1
     http_client("http://192.168.1.6:9931", "k").close()
     assert capsys.readouterr().err.count("unencrypted") == 1
+
+
+# -- Markdown export: names can't inject HTML or Markdown ------------------------------------
+
+def test_markdown_export_escapes_names_and_keeps_attachments_fenced(tmp_path):
+    evil = '<img src=x onerror=alert(1)>'
+    db = DB(tmp_path / "chat.db")
+    chat = db.create_chat(f"title {evil}")
+    mid = db.add_message(chat, "user", "my **own** markdown stays")
+    db.add_attachment(mid, "text", f"{evil}</summary>", "text/plain",
+                      text=f"before\n```\n{evil}\n````\nafter")
+    db.add_attachment(mid, "image", f"pic](http://evil.example) {evil}", "image/png",
+                      data=b"\x89PNG\r\n\x1a\n")
+    db.add_attachment(mid, "image", f"gone {evil}", "image/png")
+    db.add_message(chat, "assistant", "ok", model=f"m {evil}")
+    exporters.export_markdown(db, [chat], tmp_path / "md")
+    md = next((tmp_path / "md").glob("*.md")).read_text()
+
+    assert "my **own** markdown stays" in md                  # message text untouched
+    # The only raw "<img" is inside the attachment's code fence.
+    fence = "`````"
+    start = md.index(fence + "\n") + len(fence) + 1
+    end = md.index("\n" + fence, start)
+    inside, outside = md[start:end], md[:start] + md[end:]
+    assert evil in inside and "````" in inside
+    assert "<img" not in outside and "</summary></summary>" not in outside
+    assert "&lt;img src=x onerror=alert(1)&gt;" in outside
+    assert "![pic\\](http://evil.example)" in md                # link syntax neutralised

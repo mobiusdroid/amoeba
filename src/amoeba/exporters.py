@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import html
 import json
 import mimetypes
 import re
@@ -22,6 +23,29 @@ def _iso(ts: float) -> str:
 
 def _slug(text: str) -> str:
     return re.sub(r"[^a-zA-Z0-9]+", "-", text).strip("-").lower()[:50] or "chat"
+
+
+# Titles, model names and attachment names can come from imported files, so in a Markdown
+# export they are escaped: as written, "<img src=x onerror=...>" would run in viewers that
+# render HTML. (Message text, system prompts and summaries are Markdown and stay as written.)
+
+def _md(text) -> str:
+    """One line of plain text for Markdown: no HTML, no links/images/emphasis/code."""
+    text = " ".join(str(text or "").split())
+    return html.escape(re.sub(r"([\\`*_\[\]])", r"\\\1", text))
+
+
+def _html(text) -> str:
+    """One line of plain text inside an HTML tag (Markdown isn't processed there)."""
+    return html.escape(" ".join(str(text or "").split()))
+
+
+def _fence(text: str) -> str:
+    """A code fence the text can't close: longer than any run of backticks in it."""
+    fence = "```"
+    while fence in text:
+        fence += "`"
+    return fence
 
 
 def chat_ids_or_all(db: DB, ids: list[int] | None) -> list[int]:
@@ -59,14 +83,14 @@ def export_markdown(db: DB, ids: list[int], outdir: Path):
         chat = db.get_chat(chat_id)
         stem = f"{chat_id:04d}-{_slug(chat['title'])}"
         atts = db.attachments_for_chat(chat_id)
-        lines = [f"# {chat['title'] or 'Untitled'}", "",
+        lines = [f"# {_md(chat['title']) or 'Untitled'}", "",
                  f"_Created {_iso(chat['created_at'])} · updated {_iso(chat['updated_at'])}_", ""]
         if chat["system_prompt"]:
             lines += ["**System prompt:**", "", chat["system_prompt"], ""]
         if chat["summary"]:
             lines += ["## Summary of the earlier conversation", "", chat["summary"], "", "---", ""]
         for m in db.messages(chat_id):
-            label = "User" if m["role"] == "user" else f"Assistant ({m['model'] or 'model'})"
+            label = "User" if m["role"] == "user" else f"Assistant ({_md(m['model']) or 'model'})"
             lines += [f"## {label}", "", f"_{_iso(m['created_at'])}_", ""]
             for a in atts.get(m["id"], []):
                 if a["kind"] == "image" and a["data"]:
@@ -74,12 +98,13 @@ def export_markdown(db: DB, ids: list[int], outdir: Path):
                     rel = Path(f"{stem}_files") / f"{a['id']}{ext}"
                     private_dir(outdir / rel.parent)
                     write_private(outdir / rel, a["data"])
-                    lines += [f"![{a['name']}]({rel.as_posix()})", ""]
+                    lines += [f"![{_md(a['name'])}]({rel.as_posix()})", ""]
                 elif a["kind"] == "text":
-                    lines += [f"<details><summary>Attached: {a['name']}</summary>", "",
-                              "```", a["text"] or "", "```", "", "</details>", ""]
+                    fence = _fence(a["text"] or "")
+                    lines += [f"<details><summary>Attached: {_html(a['name'])}</summary>", "",
+                              fence, a["text"] or "", fence, "", "</details>", ""]
                 else:
-                    lines += [f"_(attachment {a['name']} unavailable)_", ""]
+                    lines += [f"_(attachment {_md(a['name'])} unavailable)_", ""]
             lines += [m["content"], ""]
         write_private(outdir / f"{stem}.md", "\n".join(lines))
 
