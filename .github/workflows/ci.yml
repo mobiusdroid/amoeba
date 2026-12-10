@@ -53,9 +53,12 @@ jobs:
         with:
           version: ${{ env.UV_VERSION }}
           checksum: ${{ env.UV_SHA256 }}
-      # Audit exactly what uv.lock pins (dev tools included), checked by hash.
-      - run: uv export --frozen --format requirements-txt --no-emit-project -o requirements.txt
-      - run: uvx pip-audit@2.10.1 -r requirements.txt --require-hashes --disable-pip --progress-spinner off
+      # Install pip-audit and its dependencies from uv.lock (checked by hash), not
+      # whatever is newest on PyPI, so a bad release can't fake a clean result.
+      - run: uv sync --locked --only-group audit
+      # Audit exactly what uv.lock pins (all groups, pip-audit's own included), checked by hash.
+      - run: uv export --frozen --all-groups --format requirements-txt --no-emit-project -o requirements.txt
+      - run: uv run --no-sync pip-audit -r requirements.txt --require-hashes --disable-pip --progress-spinner off
 
   gitleaks:
     runs-on: ubuntu-latest

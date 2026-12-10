@@ -22,6 +22,9 @@ build-backend = "hatchling.build"
 packages = ["src/amoeba"]
 
 [dependency-groups]
+audit = [
+    "pip-audit>=2.10.1",
+]
 dev = [
     "pytest>=9.2.0",
 ]
