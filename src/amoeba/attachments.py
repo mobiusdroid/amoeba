@@ -11,6 +11,8 @@ import subprocess
 from dataclasses import dataclass
 from pathlib import Path
 
+from amoeba.wrap import safe
+
 MAX_FILE_BYTES = 50 * 1024 * 1024
 
 
@@ -27,9 +29,12 @@ class Attachment:
     text: str | None = None
 
     def describe(self) -> str:
+        """For the terminal: the name can come from an imported chat or a file on disk,
+        so its control characters are removed."""
+        name = safe(self.name or "") or "(unnamed)"
         if self.kind == "image":
-            return f"{self.name} (image, {len(self.data or b'') // 1024} KB)"
-        return f"{self.name} ({len(self.text or ''):,} chars)"
+            return f"{name} (image, {len(self.data or b'') // 1024} KB)"
+        return f"{name} ({len(self.text or ''):,} chars)"
 
 
 def sniff_image(data: bytes) -> str | None:

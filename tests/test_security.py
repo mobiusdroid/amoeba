@@ -243,3 +243,59 @@ def test_markdown_export_escapes_names_and_keeps_attachments_fenced(tmp_path):
     assert "<img" not in outside and "</summary></summary>" not in outside
     assert "&lt;img src=x onerror=alert(1)&gt;" in outside
     assert "![pic\\](http://evil.example)" in md                # link syntax neutralised
+
+
+# -- attachment names ----------------------------------------------------------------
+CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+SGR = re.compile(r"\x1b\[[0-9;]*m")
+
+
+def no_escapes(out: str) -> bool:
+    """Nothing but amoeba's own colours (SGR) may reach the terminal."""
+    return not CONTROL.search(SGR.sub("", out))
+
+
+@pytest.mark.parametrize("seq", NASTY)
+def test_attachment_names_are_cleaned_for_the_terminal(seq):
+    from amoeba.attachments import Attachment
+    for a in (Attachment("text", f"a{seq}b.txt", "text/plain", text="x"),
+              Attachment("image", f"a{seq}b.png", "image/png", data=b"x")):
+        assert not CONTROL.search(a.describe())
+        assert a.describe().startswith("a")
+
+
+def test_attachment_without_a_name():
+    from amoeba.attachments import Attachment
+    assert Attachment("text", None, "text/plain", text="x").describe() == "(unnamed) (1 chars)"
+
+
+def _repl(db, chat_id):
+    from amoeba.repl import Repl
+    r = Repl.__new__(Repl)                   # no terminal or server needed
+    r.db, r.chat_id, r.pending, r.next_default = db, chat_id, [], ""
+    return r
+
+
+def test_undo_of_an_imported_message_shows_clean_names(tmp_path, capsys):
+    db = DB(tmp_path / "chat.db")
+    chat = db.create_chat("imported", source="openwebui", source_id="zzz")
+    mid = db.add_message(chat, "user", "see attached")
+    db.add_attachment(mid, "text", f"notes{OSC52}.txt", "text/plain", text="hello")
+    r = _repl(db, chat)
+    r.cmd_undo("")
+    r.cmd_pending("")
+    out = capsys.readouterr().out
+    assert "notes" in out and no_escapes(out)
+    db.close()
+
+
+def test_attaching_a_file_with_escapes_in_its_name(tmp_path, capsys):
+    from amoeba.repl import Repl
+    path = tmp_path / f"evil{OSC52}.txt"
+    path.write_text("hi")
+    r = _repl(None, 1)
+    r.client = type("C", (), {"vision": lambda self: None})()
+    Repl.cmd_file(r, "'" + str(path) + "'")
+    assert len(r.pending) == 1
+    out = capsys.readouterr().out
+    assert "evil" in out and no_escapes(out)
