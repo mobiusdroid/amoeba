@@ -111,7 +111,8 @@ Other
   /context reset             send the full history again
   /export [fmt] [path]       export this chat: markdown (default), openwebui
                              or jsonl. Markdown goes into a folder, the others
-                             into a file; default: the current folder
+                             into a file; default: chat-N-markdown/,
+                             chat-N-openwebui.json or chat-N.jsonl here
   /info                      server and storage info
   /help, /h, /?              this list
   /quit, /q, /exit           quit (plain 'quit' or 'exit' also works)
@@ -1019,7 +1020,8 @@ class Repl:
         if fmt not in exporters.FORMATS:
             print(red(f"! format must be one of: {', '.join(exporters.FORMATS)}"))
             return
-        default = {"markdown": ".", "openwebui": f"chat-{self.chat_id}-openwebui.json",
+        default = {"markdown": f"chat-{self.chat_id}-markdown",
+                   "openwebui": f"chat-{self.chat_id}-openwebui.json",
                    "jsonl": f"chat-{self.chat_id}.jsonl"}[fmt]
         out = Path(parts[1] if len(parts) > 1 else default).expanduser()
         getattr(exporters, f"export_{fmt}")(self.db, [self.chat_id], out)

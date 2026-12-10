@@ -229,6 +229,9 @@ amoeba backup                               # one-file copy of the whole databas
 - **JSONL** is the generic format most other tools can read. Images become `image_url`
   parts with data URLs.
 - **backup** copies the SQLite database, which contains every chat, attachment and memory.
+- **Where files go:** without `-o`, exports and backups are written to the current folder
+  under names like `amoeba-backup-20261210-1530.db`. They hold your private chats, so the
+  repository's `.gitignore` excludes all of these names in case you run them here.
 
 ## Where things are stored
 
