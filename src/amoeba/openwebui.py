@@ -450,6 +450,9 @@ def export_chat(db: DB, chat_id: int) -> dict:
         files, inline = _export_files(attachments.get(m["id"], []))
         content = "\n\n".join(inline + [m["content"]]) if inline else m["content"]
         msg = dict(raw_msgs.get(mid) or {})
+        # The original summary may have been cleared or replaced in amoeba; only amoeba's
+        # current one (added below) is exported.
+        msg.pop("contextSummary", None)
         msg.update({"id": mid, "parentId": prev_id, "childrenIds": [], "role": m["role"],
                     "content": content, "timestamp": int(m["created_at"])})
         if files:
@@ -499,8 +502,15 @@ def export_chat(db: DB, chat_id: int) -> dict:
         "messages": ours,
         "timestamp": raw_body.get("timestamp") or created * 1000,
     })
+    # The system prompt is amoeba's current one: an original that was cleared or changed
+    # must not come back, and Open WebUI also reads it from params.
+    params = dict(body["params"]) if isinstance(body.get("params"), dict) else {}
+    body.pop("system", None)
+    params.pop("system", None)
     if chat["system_prompt"]:
-        body["system"] = chat["system_prompt"]
+        body["system"] = params["system"] = chat["system_prompt"]
+    if params or "params" in body:
+        body["params"] = params
     item = dict(raw)
     item.update({
         "id": chat["uuid"],
