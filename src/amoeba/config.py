@@ -116,11 +116,55 @@ class Config:
         return self.data_dir / "chat.db"
 
 
+def _own_group(gid: int) -> bool:
+    """True if gid is the user's private group (as on Debian/Ubuntu: named after the user,
+    with nobody else in it), so group write access gives no one else access."""
+    import grp
+    import pwd
+    try:
+        me = pwd.getpwuid(os.getuid())
+        group = grp.getgrgid(gid)
+    except KeyError:
+        return False
+    return (group.gr_name == me.pw_name and set(group.gr_mem) <= {me.pw_name}
+            and all(u.pw_gid != gid or u.pw_uid == me.pw_uid for u in pwd.getpwall()))
+
+
+def _others_can_write(st: os.stat_result) -> bool:
+    return bool(st.st_mode & 0o002 or (st.st_mode & 0o020 and not _own_group(st.st_gid)))
+
+
+def _untrusted(path: Path) -> str | None:
+    """Why the config file can't be trusted, or None. Like ssh with its own config: the file
+    can run a command (`editor`) and choose where chats and the key are sent, so anyone who
+    can change it, or replace it in its folder, could act as you."""
+    if not hasattr(os, "getuid"):
+        return None
+    me = os.getuid()
+    real = path.resolve()
+    st = real.stat()
+    if st.st_uid not in (me, 0):
+        return f"{real} belongs to another user"
+    if _others_can_write(st):
+        return f"other users can change {real}; fix with: chmod go-w {real}"
+    for folder in dict.fromkeys((path.parent.resolve(), real.parent)):
+        st = folder.stat()
+        if st.st_uid not in (me, 0):
+            return f"its folder {folder} belongs to another user"
+        # A sticky folder (like /tmp) lets others add files but not replace this one.
+        if _others_can_write(st) and not st.st_mode & 0o1000:
+            return f"other users can replace files in {folder}; fix with: chmod go-w {folder}"
+    return None
+
+
 def load(path: str | os.PathLike | None = None) -> Config:
     path = Path(path or os.environ.get("AMOEBA_CONFIG") or CONFIG_PATH).expanduser()
     cfg = Config(path=path)
     raw: dict = {}
     if path.exists():
+        problem = _untrusted(path)
+        if problem:
+            sys.exit(f"amoeba: not using the config file: {problem}")
         try:
             raw = tomllib.loads(path.read_text())
         except tomllib.TOMLDecodeError as e:

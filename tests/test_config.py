@@ -81,3 +81,79 @@ def test_default_config_text_matches_dataclass(tmp_path):
         if key == "data_dir":
             continue
         assert getattr(defaults, key) == value, key
+
+
+# -- a config others can change is refused -------------------------------------------
+def _cfg_in(folder, mode=0o600, folder_mode=0o700):
+    folder.mkdir(exist_ok=True)
+    p = folder / "config.toml"
+    p.write_text('editor = "nano"\n')
+    p.chmod(mode)
+    folder.chmod(folder_mode)
+    return p
+
+
+def _refused(path) -> str:
+    with pytest.raises(SystemExit) as e:
+        config.load(path)
+    return str(e.value)
+
+
+def test_private_config_is_used(tmp_path):
+    assert config.load(_cfg_in(tmp_path / "c")).editor == "nano"
+
+
+def test_world_writable_config_is_refused(tmp_path):
+    p = _cfg_in(tmp_path / "c", mode=0o666)
+    assert f"other users can change {p}; fix with: chmod go-w {p}" in _refused(p)
+
+
+def test_group_writable_config(tmp_path, monkeypatch):
+    p = _cfg_in(tmp_path / "c", mode=0o660)
+    monkeypatch.setattr(config, "_own_group", lambda gid: True)    # Ubuntu's private group
+    assert config.load(p).editor == "nano"
+    monkeypatch.setattr(config, "_own_group", lambda gid: False)   # a shared group
+    assert "other users can change" in _refused(p)
+
+
+def test_config_in_a_folder_others_can_write_is_refused(tmp_path):
+    p = _cfg_in(tmp_path / "c", folder_mode=0o777)
+    assert f"other users can replace files in {p.parent}" in _refused(p)
+
+
+def test_config_in_a_sticky_shared_folder_is_used(tmp_path):
+    assert config.load(_cfg_in(tmp_path / "c", folder_mode=0o1777)).editor == "nano"
+
+
+def test_symlink_to_a_config_in_an_open_folder_is_refused(tmp_path):
+    real = _cfg_in(tmp_path / "open", folder_mode=0o777)
+    (tmp_path / "home").mkdir(mode=0o700)
+    link = tmp_path / "home" / "config.toml"
+    link.symlink_to(real)
+    assert "other users can replace files in" in _refused(link)
+
+
+def test_config_owned_by_someone_else_is_refused(tmp_path, monkeypatch):
+    p = _cfg_in(tmp_path / "c")
+    monkeypatch.setattr(config.os, "getuid", lambda: 12345)
+    assert "belongs to another user" in _refused(p)
+
+
+def test_own_group_check_matches_this_machine():
+    import grp
+    import os
+    import pwd
+    me = pwd.getpwuid(os.getuid())
+    group = grp.getgrgid(me.pw_gid)
+    expected = group.gr_name == me.pw_name and set(group.gr_mem) <= {me.pw_name}
+    if not expected:
+        assert not config._own_group(me.pw_gid)
+    assert not config._own_group(0)                      # root's group is never ours
+
+
+def test_cli_refuses_an_unsafe_config(tmp_path):
+    from amoeba import cli
+    p = _cfg_in(tmp_path / "c", mode=0o666)
+    with pytest.raises(SystemExit) as e:
+        cli.main(["--config", str(p), "list"])
+    assert "not using the config file" in str(e.value)
