@@ -4,6 +4,10 @@ on:
   push:
   pull_request:
 
+# The jobs only read the repository; keep the token from being able to change anything.
+permissions:
+  contents: read
+
 jobs:
   pytest:
     runs-on: ubuntu-latest
@@ -34,7 +38,7 @@ jobs:
       - uses: astral-sh/setup-uv@37802adc94f370d6bfd71619e3f0bf239e1f3b78 # v7.6.0
       # Audit exactly what uv.lock pins (dev tools included), checked by hash.
       - run: uv export --frozen --format requirements-txt --no-emit-project -o requirements.txt
-      - run: uvx pip-audit -r requirements.txt --require-hashes --disable-pip --progress-spinner off
+      - run: uvx pip-audit@2.10.1 -r requirements.txt --require-hashes --disable-pip --progress-spinner off
 
   gitleaks:
     runs-on: ubuntu-latest
@@ -45,3 +49,4 @@ jobs:
       - uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2.3.9
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GITLEAKS_ENABLE_COMMENTS: false   # PR comments would need a token that can write

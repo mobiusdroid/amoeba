@@ -26,12 +26,13 @@ from prompt_toolkit.utils import get_cwidth
 from amoeba import attachments as att
 from amoeba import compaction, exporters
 from amoeba.markdown import Renderer, render
-from amoeba.wrap import WordWrapProcessor, Wrapper, wrap
+from amoeba.wrap import WordWrapProcessor, Wrapper, safe, wrap
 from amoeba.attachments import AttachError, Attachment
 from amoeba.client import Client, ServerError
 from amoeba.config import Config
 from amoeba.context import Estimator, build, merge_same_role, system_text
 from amoeba.db import DB
+from amoeba.private import private_file
 
 TTY = sys.stdout.isatty()
 
@@ -169,7 +170,7 @@ def _when(ts: float) -> str:
 
 
 def _one_line(text: str, width: int = 70) -> str:
-    text = " ".join(text.split())
+    text = " ".join(safe(text).split())
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
@@ -192,8 +193,10 @@ class Repl:
         def _newline(event):
             event.current_buffer.insert_text("\n")
 
+        history = cfg.data_dir / "input_history"   # everything typed: keep it private
+        private_file(history)
         self.session = PromptSession(
-            history=FileHistory(str(cfg.data_dir / "input_history")),
+            history=FileHistory(str(history)),
             key_bindings=kb,
             multiline=True,
             # Every line of your input starts with a cyan bar.
@@ -351,7 +354,7 @@ class Repl:
             print(dim(f"[compacted{where}: the oldest {res.summarized} messages are now sent as a summary;"
                       " /summary to read it]"))
         else:
-            print(yellow(f"! {res.message}{where}"))
+            print(yellow(f"! {safe(res.message)}{where}"))
         self.suggestion_count = len(self.db.suggestions())
         if res.suggestions:
             print(dim(f"[{len(res.suggestions)} new memory suggestions: /review]"))
@@ -363,12 +366,12 @@ class Repl:
         print()
         self.client.props()
         if self.client.props_error:
-            print(red(f"! {self.client.props_error}"))
+            print(red(f"! {safe(self.client.props_error)}"))
         else:
             vision = {True: "yes", False: "no", None: "?"}[self.client.vision()]
             limit = (f" (amoeba uses {self.cfg.context_limit:,})"
                      if self.cfg.context_limit and self.cfg.context_limit < self.client.n_ctx() else "")
-            print(dim(f"{self.client.model_name() or 'model'} · server context {self.client.n_ctx():,}{limit}"
+            print(dim(f"{safe(self.client.model_name()) or 'model'} · server context {self.client.n_ctx():,}{limit}"
                       f" · vision {vision} · {self.cfg.server_url}"))
         self.show_chat(last=2)
         print()
@@ -377,7 +380,7 @@ class Repl:
     def show_chat(self, last: int = 2):
         chat = self.db.get_chat(self.chat_id)
         msgs = self.db.messages(self.chat_id)
-        print(bold(f"#{chat['id']} {chat['title'] or '(new chat)'}") + dim(f" · {len(msgs)} messages"))
+        print(bold(f"#{chat['id']} {safe(chat['title']) or '(new chat)'}") + dim(f" · {len(msgs)} messages"))
         if last and msgs:
             if len(msgs) > last:
                 print(dim(f"  … {len(msgs) - last} earlier messages (/history to see more)"))
@@ -395,8 +398,8 @@ class Repl:
             label = cyan("you") if m["role"] == "user" else green("ai")
             print(f"{label} {dim(_when(m['created_at']))}")
             for a in atts.get(m["id"], []):
-                print(dim(f"  [attached: {a['name']}{'' if a['data'] or a['text'] else ' (missing)'}]"))
-            content, more = m["content"], ""
+                print(dim(f"  [attached: {safe(a['name'])}{'' if a['data'] or a['text'] else ' (missing)'}]"))
+            content, more = safe(m["content"]), ""
             if truncate and len(content) > truncate:
                 content, more = content[:truncate], dim(f" …[{len(content) - truncate:,} more chars]")
             reply = m["role"] == "assistant"
@@ -432,7 +435,7 @@ class Repl:
                     reasoning.append(val)
                     if show and self.cfg.show_reasoning:
                         status.clear()
-                        sys.stdout.write(put(dim(val)))
+                        sys.stdout.write(put(dim(safe(val))))
                         sys.stdout.flush()
                         in_reasoning = wrote = True
                     else:
@@ -444,7 +447,7 @@ class Repl:
                         if in_reasoning:
                             sys.stdout.write(put("\n\n"))
                             in_reasoning = False
-                        sys.stdout.write(put(md.feed(val) if md else val))
+                        sys.stdout.write(put(md.feed(val) if md else safe(val)))
                         sys.stdout.flush()
                         wrote = True
                     else:
@@ -466,7 +469,7 @@ class Repl:
         if res.interrupted:
             print(dim("[stopped]"))
         if res.error:
-            print(red(f"! {res.error}"))
+            print(red(f"! {safe(res.error)}"))
         res.text, res.reasoning = "".join(text), "".join(reasoning)
         return res
 
@@ -533,7 +536,7 @@ class Repl:
                     print(dim(f"[attached {inline[-1].describe()}]"))
                     return os.path.basename(path)
                 except AttachError as e:
-                    print(red(f"! {e}"))
+                    print(red(f"! {safe(str(e))}"))
             return match.group(0)
 
         text = re.sub(r"(?<!\S)@(\S+)", attach_inline, text)
@@ -581,7 +584,7 @@ class Repl:
         for c in rows:
             mark = "*" if c["id"] == self.chat_id else " "
             print(f"{mark} #{c['id']:<4} {dim(_when(c['updated_at']))} {c['n']:>4} msgs  "
-                  f"{c['title'] or '(untitled)'}")
+                  f"{safe(c['title']) or '(untitled)'}")
 
     def resolve_chat(self, arg: str):
         arg = arg.strip().lstrip("#")
@@ -598,7 +601,7 @@ class Repl:
         else:
             print(dim("several chats match, use the number:"))
             for c in matches[:15]:
-                print(f"  #{c['id']:<4} {c['title']}")
+                print(f"  #{c['id']:<4} {safe(c['title'])}")
         return None
 
     def cmd_open(self, arg):
@@ -625,14 +628,14 @@ class Repl:
         title = next((ln for ln in res.text.splitlines() if ln.strip()), "").strip(" \"'*#`.")
         if title:
             self.db.update_chat(self.chat_id, title=title[:80])
-            print(dim(f"titled {title[:80]!r}"))
+            print(dim(f"titled {safe(title[:80])!r}"))
 
     def cmd_delete(self, arg):
         chat = self.resolve_chat(arg) if arg else self.db.get_chat(self.chat_id)
         if not chat:
             return
         n = self.db.message_count(chat["id"])
-        answer = input(f"Delete #{chat['id']} {chat['title'] or '(untitled)'!r} and its {n} messages? [y/N] ")
+        answer = input(f"Delete #{chat['id']} {safe(chat['title']) or '(untitled)'!r} and its {n} messages? [y/N] ")
         if answer.strip().lower() not in ("y", "yes"):
             return
         self.db.delete_chat(chat["id"])
@@ -664,7 +667,7 @@ class Repl:
             if chat["system_prompt"] is None:
                 print(dim("using config default:"), self.cfg.system_prompt or dim("(none)"))
             else:
-                print(chat["system_prompt"] or dim("(none)"))
+                print(safe(chat["system_prompt"]) or dim("(none)"))
             return
         value = None if arg == "-" else ("" if arg == "none" else arg)
         self.db.update_chat(self.chat_id, system_prompt=value)
@@ -734,7 +737,7 @@ class Repl:
             try:
                 self._add_pending(att.from_path(path))
             except AttachError as e:
-                print(red(f"! {e}"))
+                print(red(f"! {safe(str(e))}"))
 
     def cmd_image(self, arg):
         try:
@@ -748,7 +751,7 @@ class Repl:
                     continue
                 self._add_pending(a)
         except AttachError as e:
-            print(red(f"! {e}"))
+            print(red(f"! {safe(str(e))}"))
 
     def cmd_pending(self, arg):
         if not self.pending:
@@ -778,7 +781,7 @@ class Repl:
             print(dim("no memories yet (/remember <text>)"))
         for m in mems:
             scope = dim(" (this chat)") if m["chat_id"] else ""
-            body = m["content"].strip().replace("\n", "\n      ")
+            body = safe(m["content"]).strip().replace("\n", "\n      ")
             label = bold(f"#{m['id']:<3}")
             print(f"{label}{scope} {body}")
 
@@ -846,7 +849,7 @@ class Repl:
         print(dim("Suggested memories: [y]es  [n]o  [e]dit  [q]uit"))
         saved = 0
         for fact in facts:
-            print(f"  {fact}")
+            print(f"  {safe(fact)}")
             answer = input("  save? [y/n/e/q] ").strip().lower()
             if answer == "q":
                 break
@@ -924,7 +927,8 @@ class Repl:
         print(dim(f"Summary covering the first {covered} of {total} messages (updated {when};"
                   " /summary edit to correct it):"))
         print()
-        summary = render(chat["summary"], self.reply_width(), self.cfg.code_theme) if self.markdown else chat["summary"]
+        summary = (render(chat["summary"], self.reply_width(), self.cfg.code_theme) if self.markdown
+                   else safe(chat["summary"]))
         print(wrap(summary, margin=self.cfg.reply_margin) if TTY else summary)
 
     def cmd_review(self, arg):
@@ -936,8 +940,8 @@ class Repl:
                   " · [s]kip for now · [q]uit"))
         for r in rows:
             content = r["content"]
-            source = f"  (from #{r['chat_id']} {r['title']})" if r["chat_id"] else ""
-            print(f"  {content}" + dim(source))
+            source = f"  (from #{r['chat_id']} {safe(r['title'])})" if r["chat_id"] else ""
+            print(f"  {safe(content)}" + dim(source))
             while True:
                 answer = input("  [g/c/e/n/s/q] ").strip().lower()
                 if answer == "e":
@@ -969,9 +973,9 @@ class Repl:
     def cmd_info(self, arg):
         self.client.props(refresh=True)
         print(f"server   {self.cfg.server_url}"
-              + (red(f"  ! {self.client.props_error}") if self.client.props_error else ""))
+              + (red(f"  ! {safe(self.client.props_error)}") if self.client.props_error else ""))
         if not self.client.props_error:
-            print(f"model    {self.client.model_name()}")
+            print(f"model    {safe(self.client.model_name())}")
             print(f"context  {self.client.n_ctx():,} tokens"
                   + (f" (limited to {self.cfg.context_limit:,} by config)" if self.cfg.context_limit else ""))
             print(f"vision   {self.client.vision()}")

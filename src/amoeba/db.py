@@ -8,6 +8,8 @@ import time
 import uuid as _uuid
 from pathlib import Path
 
+from amoeba.private import private_dir, private_file
+
 SCHEMA = """
 CREATE TABLE chats (
     id INTEGER PRIMARY KEY,
@@ -105,7 +107,11 @@ def load_meta(row) -> dict:
 
 class DB:
     def __init__(self, path: Path):
-        path.parent.mkdir(parents=True, exist_ok=True)
+        private_dir(path.parent)
+        private_file(path)          # SQLite gives its -wal/-shm files the same permissions
+        for extra in (path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
+            if extra.exists():
+                extra.chmod(0o600)
         self.path = path
         self.con = sqlite3.connect(path, timeout=30)
         self.con.row_factory = sqlite3.Row
@@ -337,6 +343,7 @@ class DB:
             )
 
     def backup(self, dest: Path):
+        private_file(dest)
         target = sqlite3.connect(dest)
         try:
             self.con.backup(target)

@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
 import os
+import sys
 from collections.abc import Iterator
 
 import httpx
@@ -26,16 +28,37 @@ def _error_text(response: httpx.Response) -> str:
         return response.text[:500] or response.reason_phrase
 
 
+def is_local(url: str) -> bool:
+    """True if the URL points at this machine."""
+    host = httpx.URL(url).host
+    if host == "localhost" or host.endswith(".localhost"):
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
+
+
+def http_client(url: str, key: str, **kw) -> httpx.Client:
+    """An httpx client that sends `key` as a bearer token.
+
+    A server on this machine is reached directly, never through an HTTP(S)_PROXY from the
+    environment (which would see the key). A key sent unencrypted to another machine gets
+    a warning."""
+    local = is_local(url)
+    if key and not local and httpx.URL(url).scheme == "http":
+        print(f"amoeba: warning: the API key is sent unencrypted to {url}; use https:// for"
+              " a server on another machine", file=sys.stderr)
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    return httpx.Client(base_url=url, headers=headers, trust_env=not local, **kw)
+
+
 class Client:
     def __init__(self, cfg: Config):
         self.cfg = cfg
-        headers = {"Authorization": f"Bearer {cfg.api_key}"} if cfg.api_key else {}
         # No read timeout: processing a long prompt on modest hardware can take minutes.
-        self.http = httpx.Client(
-            base_url=cfg.server_url,
-            headers=headers,
-            timeout=httpx.Timeout(10.0, read=None),
-        )
+        self.http = http_client(cfg.server_url, cfg.api_key,
+                                timeout=httpx.Timeout(10.0, read=None))
         self._props: dict | None = None
         self.props_error: str | None = None
 

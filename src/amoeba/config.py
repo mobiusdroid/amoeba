@@ -8,6 +8,8 @@ import tomllib
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from amoeba.private import private_dir, write_private
+
 
 def _xdg(var: str, default: str) -> Path:
     value = os.environ.get(var)
@@ -123,6 +125,9 @@ def load(path: str | os.PathLike | None = None) -> Config:
             raw = tomllib.loads(path.read_text())
         except tomllib.TOMLDecodeError as e:
             sys.exit(f"amoeba: error in {path}: {e}")
+    if raw.get("api_key") and path.stat().st_mode & 0o077:
+        print(f"amoeba: {path} holds an API key and other users can read it;"
+              f" fix with: chmod 600 {path}", file=sys.stderr)
     for key, value in raw.items():
         if key == "data_dir":
             if value:
@@ -147,6 +152,6 @@ def write_default(path: Path) -> bool:
     """Create a commented default config file. Returns False if it already exists."""
     if path.exists():
         return False
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(DEFAULT_CONFIG_TEXT)
+    private_dir(path.parent)
+    write_private(path, DEFAULT_CONFIG_TEXT)    # it may get an API key
     return True

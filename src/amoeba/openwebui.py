@@ -20,10 +20,9 @@ import sqlite3
 import time
 from pathlib import Path
 
-import httpx
-
 from amoeba.attachments import AttachError, data_url, from_bytes, render_text
 from amoeba.db import DB, load_meta
+from amoeba.wrap import safe
 
 SOURCE = "openwebui"
 
@@ -207,13 +206,21 @@ def _file_bytes(f: dict, uploads: Path | None) -> tuple[str, str | None, bytes |
         raw = base64.b64decode(m.group(3)) if m.group(2) else m.group(3).encode()
         return name, m.group(1) or mime, raw
     fid = f.get("id") or inner.get("id")
+    if not uploads:
+        return name, mime, None
     candidates = [inner.get("path")]
-    if uploads and fid:
+    if fid:
         candidates.append(str(uploads / f"{fid}_{name}"))
-        candidates.extend(glob.glob(str(uploads / f"{glob.escape(fid)}_*")))
+        candidates.extend(glob.glob(str(uploads / f"{glob.escape(str(fid))}_*")))
+    root = uploads.resolve()
     for c in candidates:
-        if c and os.path.isfile(c):
-            return name, mime, Path(c).read_bytes()
+        # The paths come from the chat data, which may be someone else's export file:
+        # read nothing outside the uploads folder (no absolute paths, no "../", no symlinks out).
+        if not c or not isinstance(c, str):
+            continue
+        real = Path(c).resolve()
+        if real.is_relative_to(root) and real.is_file():
+            return name, mime, real.read_bytes()
     return name, mime, None
 
 
@@ -296,12 +303,12 @@ def import_chats(db: DB, items: list[dict], uploads: Path | None, *, update=Fals
                     stats["missing_files"] += 1
                     kind = "image" if (mime or "").startswith("image/") or f.get("type") == "image" else "text"
                     db.add_attachment(mid, kind, name, mime or "", meta=fmeta)
-                    log(f"  ! {title!r}: attachment {name} not found, kept as a placeholder")
+                    log(safe(f"  ! {title!r}: attachment {name} not found, kept as a placeholder"))
                     continue
                 try:
                     att = from_bytes(name, data, mime)
                 except AttachError as e:
-                    log(f"  ! {title!r}: skipped attachment {name}: {e}")
+                    log(safe(f"  ! {title!r}: skipped attachment {name}: {e}"))
                     continue
                 db.add_attachment(mid, att.kind, att.name, att.mime, data=att.data, text=att.text,
                                   meta=fmeta)
@@ -429,8 +436,8 @@ def export_chat(db: DB, chat_id: int) -> dict:
 def push_memories(url: str, key: str, contents: list[str], log=print) -> dict:
     """Add memories to a running Open WebUI via its API, skipping exact duplicates."""
     stats = {"added": 0, "skipped": 0}
-    headers = {"Authorization": f"Bearer {key}"}
-    with httpx.Client(base_url=url.rstrip("/"), headers=headers, timeout=30) as http:
+    from amoeba.client import http_client
+    with http_client(url.rstrip("/"), key, timeout=30) as http:
         r = http.get("/api/v1/memories/")
         r.raise_for_status()
         existing = {(m.get("content") or "").strip() for m in r.json()}

@@ -25,6 +25,17 @@ from prompt_toolkit.layout.utils import explode_text_fragments
 from prompt_toolkit.layout.processors import Processor, Transformation, TransformationInput
 from prompt_toolkit.utils import get_cwidth
 
+# Control characters other than tab and newline: C0, DEL and C1. In text from the model,
+# the server or an import they are never wanted, and printed as is they would let that text
+# drive the terminal (set the clipboard with OSC 52, fake links, clear the screen, ...).
+_CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
+
+
+def safe(text) -> str:
+    """Untrusted text made safe to print: control characters removed."""
+    return _CONTROL.sub("", text) if text else (text or "")
+
+
 # Markers around verbatim text (never printed). SO/SI are not used by anything else here.
 VERBATIM_START = "\x0e"
 VERBATIM_END = "\x0f"

@@ -23,7 +23,7 @@ import io
 import re
 import shutil
 
-from amoeba.wrap import VERBATIM_END, VERBATIM_START
+from amoeba.wrap import VERBATIM_END, VERBATIM_START, safe
 
 _PREFIX_CHARS = set(" \t#*-+>`_.)0123456789")
 _HEADING = re.compile(r"(\s*)(#{1,6})\s+")
@@ -187,7 +187,7 @@ class Renderer:
 
     # -- public ----------------------------------------------------------------------
     def feed(self, text: str) -> str:
-        for ch in text:
+        for ch in safe(text):               # the text is untrusted: no control characters
             self._char(ch)
         return self._take()
 

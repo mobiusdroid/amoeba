@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import getpass
+import os
 import sys
 from datetime import datetime
 from pathlib import Path
@@ -10,6 +12,7 @@ from pathlib import Path
 from amoeba import config as config_mod
 from amoeba import exporters, openwebui
 from amoeba.db import DB
+from amoeba.wrap import safe
 
 
 def _parse_selection(text: str, n: int) -> list[int]:
@@ -51,7 +54,7 @@ def cmd_import(args, cfg) -> int:
         if args.list or args.select:
             for i, c in enumerate(items, 1):
                 n = len(openwebui.active_branch(c))
-                print(f"{i:>3}. {openwebui.chat_title(c)}  ({n} messages)")
+                print(f"{i:>3}. {safe(openwebui.chat_title(c))}  ({n} messages)")
             if args.list:
                 return 0
             chosen = _parse_selection(input("Import which chats? (e.g. 1,3-5 or all) "), len(items))
@@ -79,12 +82,16 @@ def cmd_export(args, cfg) -> int:
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
     if args.what == "memories":
         if args.to_openwebui:
-            if not args.key:
-                print("--to-openwebui needs --key (Open WebUI: Settings > Account > API keys)",
-                      file=sys.stderr)
+            # A key typed on the command line ends up in shell history and in `ps`.
+            key = os.environ.get("AMOEBA_OPENWEBUI_KEY") or args.key
+            if not key and sys.stdin.isatty():
+                key = getpass.getpass("Open WebUI API key (Settings > Account): ").strip()
+            if not key:
+                print("--to-openwebui needs an Open WebUI API key: set AMOEBA_OPENWEBUI_KEY"
+                      " (Open WebUI: Settings > Account > API keys)", file=sys.stderr)
                 return 1
             contents = [m["content"] for m in db.memories(all_chats=True)]
-            stats = openwebui.push_memories(args.to_openwebui, args.key, contents)
+            stats = openwebui.push_memories(args.to_openwebui, key, contents)
             print(f"memories: {stats['added']} added to Open WebUI, {stats['skipped']} already there")
             return 0
         out = Path(args.output or f"amoeba-memories-{stamp}.json").expanduser()
@@ -143,7 +150,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("--chat", type=int, action="append", help="chat number (repeatable; default all)")
     s.add_argument("-o", "--output", help="output file (directory for markdown)")
     s.add_argument("--to-openwebui", metavar="URL", help="memories: add them to a running Open WebUI")
-    s.add_argument("--key", help="Open WebUI API key for --to-openwebui")
+    s.add_argument("--key", help="Open WebUI API key for --to-openwebui (prefer the"
+                   " AMOEBA_OPENWEBUI_KEY variable or the prompt: a key typed here is kept in"
+                   " your shell history)")
 
     s = sub.add_parser("backup", help="copy the database (chats, attachments, memories) to a file")
     s.add_argument("-o", "--output")
@@ -171,11 +180,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "list":
         for c in db.list_chats(args.n):
             print(f"#{c['id']:<4} {datetime.fromtimestamp(c['updated_at']):%Y-%m-%d %H:%M} "
-                  f"{c['n']:>4} msgs  {c['title'] or '(untitled)'}")
+                  f"{c['n']:>4} msgs  {safe(c['title']) or '(untitled)'}")
         return 0
     if args.cmd == "search":
         for r in db.search(" ".join(args.words)):
-            print(f"#{r['chat_id']:<4} {r['title']}: {' '.join(r['snippet'].split())}")
+            print(f"#{r['chat_id']:<4} {safe(r['title'])}: {' '.join(safe(r['snippet']).split())}")
         return 0
 
     if not sys.stdin.isatty() or not sys.stdout.isatty():
@@ -196,7 +205,7 @@ def main(argv: list[str] | None = None) -> int:
             if len(matches) > 1:
                 print("several chats match; use the number:")
                 for c in matches:
-                    print(f"  #{c['id']:<4} {c['title']}")
+                    print(f"  #{c['id']:<4} {safe(c['title'])}")
                 return 1
         if not chat:
             print(f"no chat matching {args.chat!r}", file=sys.stderr)

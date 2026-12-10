@@ -1,0 +1,181 @@
+"""Security fixes: terminal escapes, import file reads, file permissions, HTTP."""
+
+from __future__ import annotations
+
+import json
+import re
+import stat
+
+import pytest
+
+from amoeba import config as config_mod
+from amoeba import exporters, openwebui
+from amoeba.client import http_client, is_local
+from amoeba.db import DB
+from amoeba.markdown import Renderer, render
+from amoeba.private import open_private, private_dir, private_file, write_private
+from amoeba.wrap import VERBATIM_START, safe, wrap
+
+OSC52 = "\x1b]52;c;ZWNobyBwd25lZA==\x07"      # sets the terminal's clipboard
+NASTY = [OSC52, "\x1b]0;title\x07", "\x1b]8;;https://evil.example\x1b\\x\x1b]8;;\x1b\\",
+         "\x1b[2J", "\x9b2J", "\r", "\x0e"]
+
+
+def mode(path) -> int:
+    return stat.S_IMODE(path.stat().st_mode)
+
+
+# -- terminal escapes ------------------------------------------------------------------
+
+def test_safe_removes_control_characters_but_keeps_text():
+    assert safe("a\tb\nc") == "a\tb\nc"
+    assert safe("héllo ✓ 日本") == "héllo ✓ 日本"
+    for seq in NASTY:
+        out = safe(f"x{seq}y")
+        assert "\x1b" not in out and "\x9b" not in out and "\r" not in out and "\x0e" not in out
+    assert safe(None) == ""
+
+
+@pytest.mark.parametrize("seq", NASTY)
+@pytest.mark.parametrize("template", ["prose {} here", "**bold {}**", "```python\nx = 1 {}\n```",
+                                      "```\n{}\n```", "> quote {}"])
+def test_model_text_cannot_send_escapes(seq, template):
+    text = template.format(seq)
+    for out in (render(text), "".join(Renderer().feed(c) for c in text)):
+        shown = wrap(out, 60, margin=3)
+        # The only escapes left are the renderer's own colours (SGR); no control characters.
+        leftover = re.sub(r"\x1b\[[0-9;]*m", "", shown)
+        assert not re.search(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]", leftover), repr(shown)
+    # Only the renderer's own code lines are verbatim.
+    if not template.startswith("```"):
+        assert VERBATIM_START not in render(text)
+
+
+# -- import: reading attachment files --------------------------------------------------
+
+@pytest.fixture
+def uploads(tmp_path):
+    d = tmp_path / "uploads"
+    d.mkdir()
+    (d / "abc_notes.txt").write_text("inside")
+    (tmp_path / "secret.txt").write_text("SECRET")
+    return d
+
+
+def test_import_reads_files_from_uploads(uploads):
+    assert openwebui._file_bytes({"id": "abc", "name": "notes.txt"}, uploads)[2] == b"inside"
+    f = {"id": "abc", "file": {"path": str(uploads / "abc_notes.txt")}, "name": "n"}
+    assert openwebui._file_bytes(f, uploads)[2] == b"inside"
+
+
+@pytest.mark.parametrize("entry", [
+    {"id": "x", "name": "a", "file": {"path": "SECRET_PATH"}},          # absolute path
+    {"id": "zzz", "name": "../../secret.txt"},                          # ../ through the name
+])
+def test_import_reads_nothing_outside_uploads(uploads, entry):
+    secret = uploads.parent / "secret.txt"
+    entry = json.loads(json.dumps(entry).replace("SECRET_PATH", str(secret)))
+    assert openwebui._file_bytes(entry, uploads)[2] is None
+
+
+def test_import_does_not_follow_symlinks_out(uploads):
+    (uploads / "zzz_link.txt").symlink_to(uploads.parent / "secret.txt")
+    assert openwebui._file_bytes({"id": "zzz", "name": "link.txt"}, uploads)[2] is None
+
+
+def test_import_without_uploads_reads_no_files(uploads):
+    f = {"id": "abc", "name": "notes.txt", "file": {"path": str(uploads / "abc_notes.txt")}}
+    assert openwebui._file_bytes(f, None)[2] is None
+
+
+# -- file permissions ------------------------------------------------------------------
+
+def test_private_helpers(tmp_path):
+    d = tmp_path / "new" / "dir"
+    private_dir(d)
+    assert mode(d) == 0o700
+    f = tmp_path / "f"
+    f.write_text("old")
+    f.chmod(0o644)
+    write_private(f, "new")
+    assert mode(f) == 0o600 and f.read_text() == "new"
+    with open_private(tmp_path / "g") as fp:
+        fp.write("ü")
+    assert mode(tmp_path / "g") == 0o600
+    (tmp_path / "h").write_text("keep")
+    (tmp_path / "h").chmod(0o664)
+    private_file(tmp_path / "h")
+    assert mode(tmp_path / "h") == 0o600 and (tmp_path / "h").read_text() == "keep"
+
+
+def test_database_backup_and_exports_are_private(tmp_path):
+    db = DB(tmp_path / "data" / "chat.db")
+    chat = db.create_chat("t")
+    db.add_message(chat, "user", "hello")
+    assert mode(tmp_path / "data") == 0o700
+    assert mode(tmp_path / "data" / "chat.db") == 0o600
+    wal = tmp_path / "data" / "chat.db-wal"
+    if wal.exists():
+        assert mode(wal) == 0o600
+    db.backup(tmp_path / "b.db")
+    assert mode(tmp_path / "b.db") == 0o600
+    exporters.export_jsonl(db, [chat], tmp_path / "x.jsonl")
+    exporters.export_openwebui(db, [chat], tmp_path / "x.json")
+    exporters.export_memories(db, tmp_path / "m.json")
+    exporters.export_markdown(db, [chat], tmp_path / "md")
+    for p in ("x.jsonl", "x.json", "m.json"):
+        assert mode(tmp_path / p) == 0o600, p
+    assert mode(tmp_path / "md") == 0o700
+    assert all(mode(p) == 0o600 for p in (tmp_path / "md").iterdir())
+
+
+def test_existing_database_is_tightened(tmp_path):
+    DB(tmp_path / "chat.db").close()
+    (tmp_path / "chat.db").chmod(0o644)
+    DB(tmp_path / "chat.db").close()
+    assert mode(tmp_path / "chat.db") == 0o600
+
+
+def test_default_config_is_private(tmp_path):
+    path = tmp_path / "cfg" / "config.toml"
+    assert config_mod.write_default(path)
+    assert mode(path) == 0o600 and mode(path.parent) == 0o700
+
+
+def test_readable_config_with_key_warns(tmp_path, capsys):
+    path = tmp_path / "config.toml"
+    path.write_text('api_key = "k"\n')
+    path.chmod(0o644)
+    config_mod.load(path)
+    assert "chmod 600" in capsys.readouterr().err
+    path.chmod(0o600)
+    config_mod.load(path)
+    assert capsys.readouterr().err == ""
+
+
+# -- HTTP --------------------------------------------------------------------------------
+
+@pytest.mark.parametrize("url, local", [
+    ("http://127.0.0.1:9931", True), ("http://localhost:8080", True),
+    ("http://[::1]:80", True), ("http://127.5.0.1", True),
+    ("http://192.168.1.5:9931", False), ("https://example.com", False),
+    ("http://localhost.evil.com", False),
+])
+def test_is_local(url, local):
+    assert is_local(url) is local
+
+
+def test_local_server_skips_proxies_and_remote_http_warns(capsys, monkeypatch):
+    monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:3128")
+    with http_client("http://127.0.0.1:9931", "k") as c:
+        assert not c._trust_env
+        assert c.headers["Authorization"] == "Bearer k"
+    assert capsys.readouterr().err == ""
+    with http_client("http://192.168.1.5:9931", "k") as c:
+        assert c._trust_env
+    assert "unencrypted" in capsys.readouterr().err
+    with http_client("https://example.com", "k"):
+        pass
+    with http_client("http://192.168.1.5:9931", ""):
+        pass
+    assert capsys.readouterr().err == ""
