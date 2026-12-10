@@ -126,3 +126,75 @@ def test_memories_with_wrong_types_are_skipped(db):
                                            {"id": "y", "content": " fine "}])
     assert stats == {"imported": 1, "skipped": 2}
     assert [m["content"] for m in db.memories(all_chats=True)] == ["fine"]
+
+
+# -- an export file can't change chats you already have, unless you agree -------------------
+
+def _chat_with_summary(text="hello", summary=None):
+    m2 = {"id": "m2", "parentId": "m1", "role": "assistant", "content": "reply"}
+    if summary:
+        m2["contextSummary"] = summary
+    return {"id": "shared-id", "title": "from file", "chat": {"history": {"currentId": "m2",
+            "messages": {"m1": {"id": "m1", "role": "user", "content": text}, "m2": m2}}}}
+
+
+def test_file_import_does_not_add_a_summary_to_an_existing_chat(db):
+    run(db, [_chat_with_summary()])
+    cid = db.list_chats()[0]["id"]
+    stats, _ = run(db, [_chat_with_summary(summary="injected")], fill_summaries=False)
+    assert stats["summaries"] == 0 and db.get_chat(cid)["summary"] is None
+    stats, _ = run(db, [_chat_with_summary(summary="from webui.db")])   # own database: allowed
+    assert stats["summaries"] == 1 and db.get_chat(cid)["summary"] == "from webui.db"
+
+
+@pytest.fixture
+def cli_env(tmp_path, monkeypatch):
+    """`amoeba import openwebui FILE` against a throwaway config and database."""
+    from amoeba import cli
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f'data_dir = "{tmp_path / "data"}"\n')
+    cfg.chmod(0o600)
+
+    def import_file(item, *flags, answer=None):
+        f = tmp_path / "export.json"
+        f.write_text(json.dumps([item]))
+        if answer is None:
+            def no_tty(q):
+                raise EOFError
+            monkeypatch.setattr("builtins.input", no_tty)
+        else:
+            monkeypatch.setattr("builtins.input", lambda q: answer)
+        return cli.main(["--config", str(cfg), "import", "openwebui", str(f), "--no-memories",
+                         "--db", str(tmp_path / "none.db"), "--uploads", str(tmp_path), *flags])
+
+    return import_file, lambda: DB(tmp_path / "data" / "chat.db")
+
+
+@pytest.mark.parametrize("answer", ["n", "", None])       # no, Enter (default no), no terminal
+def test_update_from_a_file_asks_and_no_keeps_the_chat(cli_env, capsys, answer):
+    import_file, open_db = cli_env
+    assert import_file(_chat_with_summary("original")) == 0
+    capsys.readouterr()
+    assert import_file(_chat_with_summary("replaced"), "--update", answer=answer) == 1
+    out = capsys.readouterr().out
+    assert "would replace" in out and "from file" in out and "nothing imported" in out
+    d = open_db()
+    assert [m["content"] for m in d.messages(d.list_chats()[0]["id"])] == ["original", "reply"]
+
+
+def test_update_from_a_file_replaces_after_yes(cli_env):
+    import_file, open_db = cli_env
+    import_file(_chat_with_summary("original"))
+    assert import_file(_chat_with_summary("replaced"), "--update", answer="y") == 0
+    d = open_db()
+    assert [m["content"] for m in d.messages(d.list_chats()[0]["id"])] == ["replaced", "reply"]
+
+
+def test_file_import_without_update_never_touches_existing_chats(cli_env):
+    import_file, open_db = cli_env
+    import_file(_chat_with_summary("original"))
+    assert import_file(_chat_with_summary("other", summary="injected")) == 0
+    d = open_db()
+    c = d.list_chats()[0]
+    assert c["summary"] is None
+    assert [m["content"] for m in d.messages(c["id"])] == ["original", "reply"]

@@ -308,8 +308,22 @@ def _prepare_chat(item: dict, branch: list[dict], uploads: Path | None, title: s
                 raw=json.dumps(item), messages=messages, missing=missing)
 
 
+def already_imported(db: DB, items: list[dict]) -> list[tuple]:
+    """(existing chat row, item) for each item matching a chat imported earlier."""
+    out = []
+    for item in items:
+        oid = _str(item.get("id")) or _str(chat_body(item).get("id"))
+        row = db.find_chat_by_source(SOURCE, oid) if oid else None
+        if row:
+            out.append((row, item))
+    return out
+
+
 def import_chats(db: DB, items: list[dict], uploads: Path | None, *, update=False,
-                 log=print) -> dict:
+                 fill_summaries=True, log=print) -> dict:
+    """fill_summaries: add a missing summary to chats imported earlier. Only for data from
+    the user's own webui.db: an export file could name one of their chats by its id and
+    slip a summary into it (the summary goes into every later prompt of that chat)."""
     stats = {"imported": 0, "updated": 0, "skipped": 0, "empty": 0, "missing_files": 0,
              "summaries": 0, "failed": 0}
     for item in items:
@@ -322,7 +336,8 @@ def import_chats(db: DB, items: list[dict], uploads: Path | None, *, update=Fals
         if existing and not update:
             stats["skipped"] += 1
             # Older amoeba versions didn't import summaries: fill them in.
-            if not existing["summary"] and _apply_summary(db, existing["id"], summary, covered):
+            if (fill_summaries and not existing["summary"]
+                    and _apply_summary(db, existing["id"], summary, covered)):
                 stats["summaries"] += 1
             continue
         if not branch:

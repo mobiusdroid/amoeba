@@ -61,8 +61,22 @@ def cmd_import(args, cfg) -> int:
             items = [items[i] for i in chosen]
 
     db = DB(cfg.db_path)
+    if items and args.update and args.file:
+        # An export file names chats by id, so it can replace any chat imported earlier:
+        # show which ones and ask. (Your own webui.db is trusted.)
+        replace = openwebui.already_imported(db, items)
+        if replace:
+            print(f"--update would replace the messages of {len(replace)} existing chat(s):")
+            for row, item in replace:
+                print(f"  #{row['id']:<4} {safe(row['title'] or '(untitled)')}"
+                      f"  <- {safe(openwebui.chat_title(item))}")
+            from amoeba.repl import ask_yes
+            if not ask_yes("Replace them? [y/N] ", default=False):
+                print("nothing imported")
+                return 1
     if items:
-        stats = openwebui.import_chats(db, items, uploads, update=args.update)
+        stats = openwebui.import_chats(db, items, uploads, update=args.update,
+                                       fill_summaries=not args.file)
         print(f"chats: {stats['imported']} imported, {stats['updated']} updated, "
               f"{stats['skipped']} already present (use --update to re-import), {stats['empty']} empty"
               + (f", {stats['missing_files']} attachments not found" if stats["missing_files"] else "")

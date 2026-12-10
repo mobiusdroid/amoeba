@@ -183,9 +183,11 @@ Notes:
 - **Safe to run again:** chats and memories that were already imported are skipped, and
   memories you deleted in amoeba stay deleted. `--update` re-imports chats, replacing
   their messages (and anything you added to them in amoeba) but keeping the chat's
-  number and its chat-only memories.
+  number and its chat-only memories. With an export file, `--update` first lists the
+  chats it would replace and asks.
 - **Compaction summaries** that Open WebUI wrote are imported too. Running the import again
-  adds them to chats imported by an older amoeba version.
+  from `webui.db` adds them to chats imported by an older amoeba version (an export file
+  never adds a summary to a chat that is already there).
 - **Newer Open WebUI versions** keep messages in a separate `chat_message` table. Both
   layouts are supported.
 - **Branches:** Open WebUI keeps every regenerated or edited version of a message as a
