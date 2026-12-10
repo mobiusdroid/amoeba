@@ -54,7 +54,8 @@ Typing
   Enter                      send
   Alt+Enter (or Esc, Enter)  new line
   Up / Down                  earlier inputs (kept between sessions)
-  @path/to/file              attach a file inline (if it exists; ~ works)
+  @path/to/file              attach a file inline (if it exists; ~ works);
+                             asks before sending, listing the full paths
   //text                     send a message starting with '/'
   Ctrl+C                     stop a reply, clear the line, or cancel a
                              compaction you are waiting for
@@ -169,6 +170,37 @@ def _when(ts: float) -> str:
     return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
 
 
+def collect_inline(text: str) -> tuple[str, list[tuple[Path, Attachment]], list[str]]:
+    """Find @path references to existing files. Returns the text with each attached
+    @path replaced by the file name, the (full path, attachment) pairs, and errors."""
+    found: list[tuple[Path, Attachment]] = []
+    errors: list[str] = []
+
+    def attach(match):
+        path = match.group(1)
+        full = Path(os.path.expanduser(path))
+        if not full.is_file():
+            return match.group(0)
+        try:
+            found.append((full.resolve(), att.from_path(path)))
+            return full.name
+        except AttachError as e:
+            errors.append(str(e))
+            return match.group(0)
+
+    return re.sub(r"(?<!\S)@(\S+)", attach, text), found, errors
+
+
+def ask_yes(question: str, default: bool = True) -> bool:
+    """A y/n question; Enter gives the default, Ctrl+C or Ctrl+D mean no."""
+    try:
+        answer = input(question).strip().lower()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return False
+    return answer in ("y", "yes") or (default and not answer)
+
+
 def _one_line(text: str, width: int = 70) -> str:
     text = " ".join(safe(text).split())
     return text if len(text) <= width else text[: width - 1] + "…"
@@ -251,7 +283,8 @@ class Repl:
                 if stripped.startswith("/") and not stripped.startswith("//"):
                     self.dispatch(stripped)
                 else:
-                    self.send(stripped[1:] if stripped.startswith("//") else text.rstrip())
+                    self.send(stripped[1:] if stripped.startswith("//") else text.rstrip(),
+                              typed=text.rstrip())
             except Quit:
                 break
             except KeyboardInterrupt:
@@ -525,21 +558,24 @@ class Repl:
         msgs = merge_same_role(built.messages + [{"role": "user", "content": instruction}])
         return self.stream(msgs, show=False, **extra)
 
-    def send(self, text: str):
-        inline: list[Attachment] = []
-
-        def attach_inline(match):
-            path = match.group(1)
-            if os.path.isfile(os.path.expanduser(path)):
-                try:
-                    inline.append(att.from_path(path))
-                    print(dim(f"[attached {inline[-1].describe()}]"))
-                    return os.path.basename(path)
-                except AttachError as e:
-                    print(red(f"! {safe(str(e))}"))
-            return match.group(0)
-
-        text = re.sub(r"(?<!\S)@(\S+)", attach_inline, text)
+    def send(self, text: str, typed: str | None = None):
+        """typed: the input as the user wrote it (e.g. with the leading '//'), for putting
+        back into the prompt if the message isn't sent."""
+        sent_text, found, errors = collect_inline(text)
+        for e in errors:
+            print(red(f"! {safe(e)}"))
+        if found:
+            # Any "@path" naming an existing file attaches it, including in pasted text:
+            # show exactly which files would go out and let the user say no.
+            print(dim("This message attaches:"))
+            for full, a in found:
+                print(f"  {safe(str(full))}  " + dim(f"({a.describe()})"))
+            if not ask_yes("Send it with these files? [Y/n] "):
+                self.next_default = typed or text
+                print(dim("not sent; your message is back in the prompt"))
+                return
+        text = sent_text
+        inline = [a for _, a in found]
         attachments = self.pending + inline
         if any(a.kind == "image" for a in attachments) and self.client.vision() is False:
             print(yellow("! the server reports no vision support; the image will probably be ignored"))
