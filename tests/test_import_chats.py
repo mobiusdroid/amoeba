@@ -488,3 +488,23 @@ def test_notes_are_printed_safely(env, tmp_path, capsys):
     assert run(f) == 0
     out = capsys.readouterr().out
     assert ESC not in out and "messages skipped (not supported)" in out
+
+
+def test_a_message_with_endless_attachments_is_fast_and_capped(tmp_path):
+    """Each image used to re-count all earlier ones: 20,000 link parts took seconds, and a
+    few MB more would hang the import and add hundreds of thousands of attachments."""
+    import time
+    parts = ([{"type": "image_url", "image_url": {"url": png_url()}}] * 3
+             + [{"type": "image_url", "image_url": "https://example.com/x.png"}] * 200_000
+             + [{"type": "text", "text": "still read"}])
+    f = tmp_path / "f.jsonl"
+    f.write_text(json.dumps({"messages": [{"role": "user", "content": parts}]}))
+    t = time.monotonic()
+    [chat], _ = read(f)
+    assert time.monotonic() - t < 3
+    m = chat.messages[0]
+    assert len(m["files"]) == importers.MAX_ATTACHMENTS and m["content"] == "still read"
+    assert [x["name"] for x in m["files"][:4]] == ["image-1.png", "image-2.png", "image-3.png",
+                                                  "image-4"]
+    assert chat.notes[f"attachments past {importers.MAX_ATTACHMENTS} in one message skipped"] \
+        == 200_003 - importers.MAX_ATTACHMENTS

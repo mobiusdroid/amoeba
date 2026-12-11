@@ -37,6 +37,7 @@ _IMAGE_EXT = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
               "image/webp": ".webp", "image/bmp": ".bmp"}
 MAX_NAME = 255      # file names and titles from the file are cut to a sane length
 MAX_TITLE = 500
+MAX_ATTACHMENTS = 100   # per message: a crafted one could hold hundreds of thousands
 
 
 class Unreadable(Exception):
@@ -182,7 +183,7 @@ def _message(msg: dict, about: dict, notes: Counter) -> dict | None:
     for a in about.get("attachments") if isinstance(about.get("attachments"), list) else []:
         if isinstance(a, dict) and _int(a.get("part")) is not None:
             described.setdefault(a["part"], a)
-    texts, files = [], []
+    texts, files, images = [], [], 0
     for i, part in enumerate(parts):
         if isinstance(part, str):                    # some tools write bare strings
             part = {"type": "text", "text": part}
@@ -190,6 +191,9 @@ def _message(msg: dict, about: dict, notes: Counter) -> dict | None:
             notes["unreadable message parts skipped"] += 1
             continue
         kind, a = part.get("type"), described.get(i, {})
+        if len(files) >= MAX_ATTACHMENTS and (kind == "image_url" or a.get("kind")):
+            notes[f"attachments past {MAX_ATTACHMENTS} in one message skipped"] += 1
+            continue
         if kind == "text":
             text = part.get("text") if isinstance(part.get("text"), str) else ""
             if a.get("kind") == "text":
@@ -198,11 +202,14 @@ def _message(msg: dict, about: dict, notes: Counter) -> dict | None:
             elif a.get("kind") == "image":           # an image that was no longer available
                 files.append(dict(kind="image", name=_name(a.get("name")) or "image",
                                   mime=_str(a.get("mime")) or ""))
+                images += 1
             else:
                 texts.append(text)
         elif kind == "image_url":
-            f = _image(part, a, sum(f["kind"] == "image" for f in files) + 1, notes)
-            files += [f] if f else []
+            f = _image(part, a, images + 1, notes)
+            if f:
+                files.append(f)
+                images += 1
         else:
             notes[f"{str(kind)[:30]!s} parts skipped (not supported)"] += 1
     text = "\n\n".join(texts)
