@@ -297,6 +297,15 @@ reminds you at startup until you delete it.
 - **An image seems ignored**: check `/info` for `vision True`. Without it, llama-server
   wasn't started with `--mmproj`.
 - **Alt+Enter doesn't add a new line in your terminal**: press Esc, then Enter, or use `/edit`.
+- **Replies contain things like `$\rightarrow$` or `$x^2$`**: that's LaTeX math, which
+  many models use because chat interfaces like Open WebUI render it. A terminal can't, so
+  tell the model not to use it, for example with a memory that applies to every chat:
+
+  ```
+  /remember Replies are shown in a plain-text terminal that can't render LaTeX. Never use $…$ math notation. Write symbols directly as Unicode (→, ×, ≤, ², α), and write any longer formula as plain text or in a code block.
+  ```
+
+  Or put the same text in `system_prompt` in the config.
 
 ## Development
 
