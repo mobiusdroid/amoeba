@@ -206,7 +206,7 @@ def test_export_file_chats_are_kept_but_database_memories_filtered(env, tmp_path
     run, open_db, _ = env
     f = tmp_path / "export.json"
     f.write_text(json.dumps([{"id": "f1", "title": "file", "chat": json.loads(_chat("f1", "from file"))}]))
-    assert run(str(f), "--user", "alice", answers=["y"], **SHARED) == 0  # memories: confirm
+    assert run(str(f), "--user", "alice", **SHARED) == 0
     assert contents(open_db()) == ["alice likes tea", "from file"]
 
 

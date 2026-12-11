@@ -113,8 +113,9 @@ def cmd_import(args, cfg) -> int:
     # Only the webui.db found automatically is taken to be your own. An export file or a
     # database named with --db may be someone else's: it names chats by id, so it could
     # replace or add a summary to any chat imported earlier, and its memories would go into
-    # every chat's prompt. So for those, replacing chats and adding memories asks first,
-    # and summaries are never added to existing chats.
+    # every chat's prompt. So for those, replacing chats asks first and summaries are never
+    # added to existing chats. Memories always come from a database, never from the export
+    # file: adding them asks only when that database was named with --db.
     trusted = not args.file and not args.db
     db = DB(cfg.db_path)
     if items and args.update and not trusted:
@@ -144,7 +145,7 @@ def cmd_import(args, cfg) -> int:
             except sqlite3.Error as e:
                 print(f"memories: cannot read {safe(str(db_path))}: {safe(str(e))}", file=sys.stderr)
                 return 1
-            if not trusted:
+            if args.db:
                 new = openwebui.new_memories(db, rows)
                 if new:
                     print(f"{safe(str(db_path))} is not the Open WebUI database found"

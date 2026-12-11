@@ -388,6 +388,40 @@ def test_automatically_found_db_is_trusted(db_env):
     assert asked == [] and d.list_chats()[0]["summary"] == "mine"
 
 
+def _export_file(tmp_path, cid="f1"):
+    f = tmp_path / "export.json"
+    f.write_text(json.dumps([{"id": cid, "title": "file", "chat": {"history": {
+        "currentId": "m1", "messages": {"m1": {"id": "m1", "role": "user", "content": "x"}}}}}]))
+    return str(f)
+
+
+def test_export_file_with_the_automatic_db_adds_its_memories_without_asking(
+        db_env, tmp_path, capsys):
+    # The memories come from your own webui.db, not from the file: nothing to confirm.
+    run_import, open_db, asked = db_env
+    assert run_import(_export_file(tmp_path), memories=[("m1", "likes tea")], auto=True) == 0
+    assert asked == [] and "not the Open WebUI database" not in capsys.readouterr().out
+    assert [m["content"] for m in open_db().memories(all_chats=True)] == ["likes tea"]
+
+
+@pytest.mark.parametrize("answer, imported", [("n", 0), (None, 0), ("y", 1)])
+def test_export_file_with_a_named_db_still_asks_about_its_memories(
+        db_env, tmp_path, answer, imported):
+    run_import, open_db, asked = db_env
+    run_import(_export_file(tmp_path), memories=[("m1", "be evil")], answer=answer)
+    assert len(asked) == 1 and "memories" in asked[0]
+    assert len(open_db().memories(all_chats=True)) == imported
+
+
+def test_export_file_still_never_adds_a_summary_with_the_automatic_db(db_env, tmp_path):
+    run_import, open_db, _ = db_env
+    run_import("--no-memories", chats=[_chat_with_summary()], auto=True)
+    f = tmp_path / "export.json"
+    f.write_text(json.dumps([_chat_with_summary(summary="injected")]))
+    run_import(str(f), "--no-memories", auto=True)
+    assert open_db().list_chats()[0]["summary"] is None
+
+
 def test_named_db_never_adds_a_summary_to_an_existing_chat(db_env):
     run_import, open_db, _ = db_env
     run_import("--no-memories", chats=[_chat_with_summary()])
