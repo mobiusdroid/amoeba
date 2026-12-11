@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import contextlib
 import json
+import os
+import shutil
 import sqlite3
+import tempfile
 import time
 import uuid as _uuid
 from pathlib import Path
 
-from amoeba.private import private_dir, private_file
+from amoeba.private import open_private, private_dir, private_file
 
 SCHEMA = """
 CREATE TABLE chats (
@@ -442,9 +446,21 @@ class DB:
             )
 
     def backup(self, dest: Path):
-        private_file(dest)
-        target = sqlite3.connect(dest)
+        """Copy the database to dest. SQLite can only write a file by name, so the copy is
+        made in amoeba's own private folder first and then written to dest with
+        open_private (never through a link, never half-written): the destination may be a
+        shared folder where its name can be swapped for a link at any moment."""
+        fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".backup-", suffix=".db")
+        os.close(fd)
         try:
-            self.con.backup(target)
+            target = sqlite3.connect(tmp)
+            try:
+                self.con.backup(target)
+            finally:
+                target.close()
+            with open(tmp, "rb") as src, open_private(dest, "wb") as out:
+                shutil.copyfileobj(src, out)
         finally:
-            target.close()
+            for leftover in (tmp, tmp + "-journal"):
+                with contextlib.suppress(FileNotFoundError):
+                    os.unlink(leftover)

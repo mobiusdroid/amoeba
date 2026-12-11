@@ -163,6 +163,24 @@ def cmd_import(args, cfg) -> int:
     return 0
 
 
+def _may_write(paths: list[Path], force: bool) -> bool:
+    """Whether an export or backup may go ahead: never through a symbolic link, and only
+    replacing existing files after a yes (or with --force)."""
+    from amoeba.private import UnsafeTarget, existing
+    try:
+        if force:
+            existing(paths)                   # still refuses links
+            return True
+        from amoeba.repl import confirm_replace
+        if confirm_replace(paths):
+            return True
+    except UnsafeTarget as e:
+        print(f"amoeba: {safe(str(e))}", file=sys.stderr)
+        return False
+    print("nothing written (--force replaces existing files)", file=sys.stderr)
+    return False
+
+
 def cmd_export(args, cfg) -> int:
     db = DB(cfg.db_path)
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
@@ -197,6 +215,8 @@ def cmd_export(args, cfg) -> int:
                       " to every chat)")
             return 0
         out = Path(args.output or f"amoeba-memories-{stamp}.json").expanduser()
+        if not _may_write([out], args.force):
+            return 1
         exporters.export_memories(db, out)
         print(f"exported {len(db.memories(all_chats=True))} memories to {out.resolve()}")
         return 0
@@ -210,6 +230,8 @@ def cmd_export(args, cfg) -> int:
                "jsonl": f"amoeba-{stamp}.jsonl",
                "markdown": f"amoeba-markdown-{stamp}"}[args.format]
     out = Path(args.output or default).expanduser()
+    if not _may_write(exporters.output_paths(db, args.format, ids, out), args.force):
+        return 1
     getattr(exporters, f"export_{args.format}")(db, ids, out)
     print(f"exported {len(ids)} chats ({args.format}) to {out.resolve()}")
     return 0
@@ -254,6 +276,8 @@ def main(argv: list[str] | None = None) -> int:
                    help="chats format (default openwebui)")
     s.add_argument("--chat", type=int, action="append", help="chat number (repeatable; default all)")
     s.add_argument("-o", "--output", help="output file (directory for markdown)")
+    s.add_argument("--force", action="store_true",
+                   help="replace existing files without asking (symbolic links are still refused)")
     s.add_argument("--to-openwebui", metavar="URL",
                    help="memories: add the global ones to a running Open WebUI")
     s.add_argument("--include-chat-memories", action="store_true",
@@ -265,6 +289,8 @@ def main(argv: list[str] | None = None) -> int:
 
     s = sub.add_parser("backup", help="copy the database (chats, attachments, memories) to a file")
     s.add_argument("-o", "--output")
+    s.add_argument("--force", action="store_true",
+                   help="replace existing files without asking (symbolic links are still refused)")
 
     sub.add_parser("config", help="create the config file if needed and show its path")
 
@@ -281,6 +307,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_export(args, cfg)
     if args.cmd == "backup":
         out = Path(args.output or f"amoeba-backup-{datetime.now():%Y%m%d-%H%M}.db").expanduser()
+        if not _may_write([out], args.force):
+            return 1
         DB(cfg.db_path).backup(out)
         print(f"backed up to {out.resolve()}")
         return 0

@@ -264,6 +264,12 @@ amoeba backup                               # one-file copy of the whole databas
 - **Where files go:** without `-o`, exports and backups are written to the current folder
   under names like `amoeba-backup-20261210-1530.db`. They hold your private chats, so the
   repository's `.gitignore` excludes all of these names in case you run them here.
+- **Existing files are never replaced silently.** If an export or backup would replace a
+  file that's already there, amoeba asks first (Enter means no). For Markdown it asks once
+  if the folder already holds files with the same names. `--force` replaces without
+  asking, for scripts. amoeba never writes through a symbolic link: if the output (or a
+  Markdown folder) is one, it stops instead. Files are written in full under a temporary
+  name and then moved into place, so a failed export leaves the old file as it was.
 
 ## Where things are stored
 

@@ -6,6 +6,7 @@ import bisect
 import html
 import json
 import mimetypes
+import os
 import re
 import string
 from datetime import datetime
@@ -14,7 +15,7 @@ from pathlib import Path
 from amoeba import openwebui
 from amoeba.context import message_payload
 from amoeba.db import DB, load_meta
-from amoeba.private import open_private, private_dir, write_private
+from amoeba.private import open_dir, open_private, refuse_link, write_private
 
 FORMATS = ("openwebui", "jsonl", "markdown")
 
@@ -193,12 +194,40 @@ def export_jsonl(db: DB, ids: list[int], out: Path):
             }, ensure_ascii=False) + "\n")
 
 
+def _stem(db: DB, chat_id: int) -> str:
+    return f"{chat_id:04d}-{_slug(db.get_chat(chat_id)['title'])}"
+
+
+def output_paths(db: DB, fmt: str, ids: list[int], out: Path) -> list[Path]:
+    """What an export would write over if it is already there: the file, or for Markdown
+    each chat's .md file and image folder. Raises UnsafeTarget if the Markdown folder is a
+    symbolic link (files would be written wherever it points)."""
+    if fmt != "markdown":
+        return [out]
+    refuse_link(out)
+    return [out / name for i in ids for name in (f"{_stem(db, i)}.md", f"{_stem(db, i)}_files")]
+
+
 def export_markdown(db: DB, ids: list[int], outdir: Path):
-    private_dir(outdir)
-    for chat_id in ids:
-        chat = db.get_chat(chat_id)
-        stem = f"{chat_id:04d}-{_slug(chat['title'])}"
-        atts = db.attachments_for_chat(chat_id)
+    # Everything is written through descriptors of folders opened without following links
+    # (and refused if they are links), so swapping a folder for a link mid-export can't
+    # send files elsewhere.
+    refuse_link(outdir)
+    outdir.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    out_fd = open_dir(outdir)
+    try:
+        for chat_id in ids:
+            _markdown_chat(db, chat_id, outdir, out_fd)
+    finally:
+        os.close(out_fd)
+
+
+def _markdown_chat(db: DB, chat_id: int, outdir: Path, out_fd: int):
+    chat = db.get_chat(chat_id)
+    stem = _stem(db, chat_id)
+    atts = db.attachments_for_chat(chat_id)
+    files_fd = None
+    try:
         lines = [f"# {_md(chat['title']) or 'Untitled'}", "",
                  f"_Created {_iso(chat['created_at'])} · updated {_iso(chat['updated_at'])}_", ""]
         if chat["system_prompt"]:
@@ -213,8 +242,9 @@ def export_markdown(db: DB, ids: list[int], outdir: Path):
                 if a["kind"] == "image" and a["data"]:
                     ext = mimetypes.guess_extension(a["mime"]) or ".bin"
                     rel = Path(f"{stem}_files") / f"{a['id']}{ext}"
-                    private_dir(outdir / rel.parent)
-                    write_private(outdir / rel, a["data"])
+                    if files_fd is None:
+                        files_fd = open_dir(rel.parent.name, out_fd, outdir / rel.parent)
+                    write_private(rel.name, a["data"], files_fd)
                     lines += [f"![{_md(a['name'])}]({rel.as_posix()})", ""]
                 elif a["kind"] == "text":
                     fence = _fence(a["text"] or "")
@@ -223,7 +253,10 @@ def export_markdown(db: DB, ids: list[int], outdir: Path):
                 else:
                     lines += [f"_(attachment {_md(a['name'])} unavailable)_", ""]
             lines += [_inert(m["content"]), ""]
-        write_private(outdir / f"{stem}.md", "\n".join(lines))
+        write_private(f"{stem}.md", "\n".join(lines), out_fd)
+    finally:
+        if files_fd is not None:
+            os.close(files_fd)
 
 
 def export_memories(db: DB, out: Path):

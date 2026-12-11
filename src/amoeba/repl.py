@@ -32,6 +32,7 @@ from amoeba.client import Client, ServerError
 from amoeba.config import Config
 from amoeba.context import Estimator, build, merge_same_role, system_text
 from amoeba.db import DB
+from amoeba.private import existing
 
 TTY = sys.stdout.isatty()
 
@@ -112,7 +113,9 @@ Other
   /export [fmt] [path]       export this chat: markdown (default), openwebui
                              or jsonl. Markdown goes into a folder, the others
                              into a file; default: chat-N-markdown/,
-                             chat-N-openwebui.json or chat-N.jsonl here
+                             chat-N-openwebui.json or chat-N.jsonl here.
+                             Asks before replacing files; never writes
+                             through a symbolic link
   /info                      server and storage info
   /help, /h, /?              this list
   /quit, /q, /exit           quit (plain 'quit' or 'exit' also works)
@@ -200,6 +203,23 @@ def ask_yes(question: str, default: bool = True) -> bool:
         print()
         return False
     return answer in ("y", "yes") or (default and not answer)
+
+
+def confirm_replace(paths: list[Path]) -> bool:
+    """Ask before an export or backup replaces files that are already there (a typo or a
+    pasted "/export jsonl ~/.bashrc" would otherwise destroy them). True when nothing is
+    there or the answer is yes; Enter and no terminal mean no."""
+    there = existing(paths)
+    if not there:
+        return True
+    if len(there) == 1:
+        return ask_yes(f"{safe(str(there[0]))} already exists. Replace it? [y/N] ", default=False)
+    print(f"{len(there)} of the files already exist:")
+    for p in there[:5]:
+        print(f"  {safe(str(p))}")
+    if len(there) > 5:
+        print(f"  ... and {len(there) - 5} more")
+    return ask_yes("Replace them? [y/N] ", default=False)
 
 
 HISTORY_KEEP = 1000     # Up-arrow entries kept per chat
@@ -1087,6 +1107,9 @@ class Repl:
                    "openwebui": f"chat-{self.chat_id}-openwebui.json",
                    "jsonl": f"chat-{self.chat_id}.jsonl"}[fmt]
         out = Path(parts[1] if len(parts) > 1 else default).expanduser()
+        if not confirm_replace(exporters.output_paths(self.db, fmt, [self.chat_id], out)):
+            print(dim("nothing exported"))
+            return
         getattr(exporters, f"export_{fmt}")(self.db, [self.chat_id], out)
         print(dim(f"exported to {safe(str(out.resolve()))}"))
 
