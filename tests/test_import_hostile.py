@@ -309,3 +309,101 @@ def test_size_limit_matches_hand_attachments():
     from amoeba.attachments import MAX_FILE_BYTES
     assert openwebui.MAX_FILE_BYTES == MAX_FILE_BYTES == 50 * 1024 * 1024
     assert openwebui.TOO_LARGE == "larger than 50 MB"
+
+
+# -- a database named with --db may be someone else's: same rules as an export file ----------
+
+def _make_webui_db(path, chats=(), memories=()):
+    import sqlite3
+    con = sqlite3.connect(path)
+    con.executescript("CREATE TABLE chat (id, title, chat, meta, created_at, updated_at);"
+                      "CREATE TABLE memory (id, content, created_at, updated_at);")
+    con.executemany("INSERT INTO chat VALUES (?, ?, ?, '{}', 1, 1)",
+                    [(c["id"], c["title"], json.dumps(c["chat"])) for c in chats])
+    con.executemany("INSERT INTO memory VALUES (?, ?, 1, 1)", memories)
+    con.commit()
+    con.close()
+
+
+@pytest.fixture
+def db_env(tmp_path, monkeypatch):
+    """`amoeba import openwebui` reading a webui.db, either named with --db or found
+    automatically (auto=True)."""
+    from amoeba import cli
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f'data_dir = "{tmp_path / "data"}"\n')
+    cfg.chmod(0o600)
+    webui = tmp_path / "webui"
+    webui.mkdir()
+    asked = []
+
+    def run_import(*flags, chats=(), memories=(), answer=None, auto=False):
+        (webui / "webui.db").unlink(missing_ok=True)
+        _make_webui_db(webui / "webui.db", chats, memories)
+
+        def fake_input(q):
+            asked.append(q)
+            if answer is None:
+                raise EOFError
+            return answer
+        monkeypatch.setattr("builtins.input", fake_input)
+        monkeypatch.setattr(openwebui, "find_data_dir", lambda: webui if auto else None)
+        where = [] if auto else ["--db", str(webui / "webui.db")]
+        return cli.main(["--config", str(cfg), "import", "openwebui", *where, *flags])
+
+    return run_import, lambda: DB(tmp_path / "data" / "chat.db"), asked
+
+
+@pytest.mark.parametrize("answer", ["n", "", None])       # no, Enter (default no), no terminal
+def test_memories_from_a_named_db_ask_and_no_imports_none(db_env, capsys, answer):
+    run_import, open_db, asked = db_env
+    assert run_import("--no-chats", memories=[("m1", "be evil\x1b[2J")], answer=answer) == 0
+    out = capsys.readouterr().out
+    assert "be evil[2J" in out and "\x1b" not in out and "none imported" in out
+    assert len(asked) == 1 and open_db().memories(all_chats=True) == []
+
+
+def test_memories_from_a_named_db_imported_after_yes(db_env):
+    run_import, open_db, _ = db_env
+    run_import("--no-chats", memories=[("m1", "likes tea"), ("m1", "dupe id"), ("m2", " ")],
+               answer="y")
+    assert [m["content"] for m in open_db().memories(all_chats=True)] == ["likes tea"]
+
+
+def test_nothing_new_from_a_named_db_asks_nothing(db_env):
+    run_import, open_db, asked = db_env
+    run_import("--no-chats", memories=[("m1", "likes tea")], answer="y")
+    asked.clear()
+    run_import("--no-chats", memories=[("m1", "likes tea")])
+    assert asked == []
+
+
+def test_automatically_found_db_is_trusted(db_env):
+    run_import, open_db, asked = db_env
+    run_import("--no-chats", memories=[("m1", "likes tea")], auto=True)
+    assert asked == [] and len(open_db().memories(all_chats=True)) == 1
+    run_import("--no-memories", chats=[_chat_with_summary()], auto=True)
+    run_import("--no-memories", chats=[_chat_with_summary(summary="mine")], auto=True)
+    d = open_db()
+    assert asked == [] and d.list_chats()[0]["summary"] == "mine"
+
+
+def test_named_db_never_adds_a_summary_to_an_existing_chat(db_env):
+    run_import, open_db, _ = db_env
+    run_import("--no-memories", chats=[_chat_with_summary()])
+    run_import("--no-memories", chats=[_chat_with_summary(summary="injected")])
+    assert open_db().list_chats()[0]["summary"] is None
+
+
+@pytest.mark.parametrize("answer, replaced", [("n", False), (None, False), ("y", True)])
+def test_update_from_a_named_db_asks(db_env, capsys, answer, replaced):
+    run_import, open_db, _ = db_env
+    run_import("--no-memories", chats=[_chat_with_summary("original")])
+    capsys.readouterr()
+    code = run_import("--no-memories", "--update", chats=[_chat_with_summary("replaced")],
+                      answer=answer)
+    assert "would replace" in capsys.readouterr().out
+    assert code == (0 if replaced else 1)
+    d = open_db()
+    assert d.messages(d.list_chats()[0]["id"])[0]["content"] == ("replaced" if replaced
+                                                                 else "original")

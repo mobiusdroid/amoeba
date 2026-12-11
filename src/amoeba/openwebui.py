@@ -473,15 +473,25 @@ def import_chats(db: DB, items: list[dict], uploads: Path | None, *, update=Fals
     return stats
 
 
-def import_memories(db: DB, rows: list[dict]) -> dict:
-    stats = {"imported": 0, "skipped": 0}
+def new_memories(db: DB, rows: list[dict]) -> list[dict]:
+    """The memory rows import_memories would add: usable, not imported before, and not
+    deleted in amoeba. Each has its "content" stripped."""
+    out, seen = [], set()
     for r in rows:
         content = (_str(r.get("content")) or "").strip()
         rid = _str(r.get("id"))
-        if (not content or not rid or db.find_memory_by_source(SOURCE, rid)
-                or db.memory_was_deleted(SOURCE, rid)):
-            stats["skipped"] += 1
-            continue
+        if (content and rid and rid not in seen and not db.find_memory_by_source(SOURCE, rid)
+                and not db.memory_was_deleted(SOURCE, rid)):
+            seen.add(rid)
+            out.append({**r, "content": content})
+    return out
+
+
+def import_memories(db: DB, rows: list[dict]) -> dict:
+    new = new_memories(db, rows)
+    stats = {"imported": 0, "skipped": len(rows) - len(new)}
+    for r in new:
+        content, rid = r["content"], r["id"]
         meta = {k: r.get(k) for k in ("type", "path") if r.get(k)}
         db.add_memory(content, uuid=rid, created_at=_ts(r.get("created_at")),
                       updated_at=_ts(r.get("updated_at")), source=SOURCE, source_id=rid,

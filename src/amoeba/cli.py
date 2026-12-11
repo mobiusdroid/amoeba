@@ -65,10 +65,14 @@ def cmd_import(args, cfg) -> int:
             chosen = _parse_selection(input("Import which chats? (e.g. 1,3-5 or all) "), len(items))
             items = [items[i] for i in chosen]
 
+    # Only the webui.db found automatically is taken to be your own. An export file or a
+    # database named with --db may be someone else's: it names chats by id, so it could
+    # replace or add a summary to any chat imported earlier, and its memories would go into
+    # every chat's prompt. So for those, replacing chats and adding memories asks first,
+    # and summaries are never added to existing chats.
+    trusted = not args.file and not args.db
     db = DB(cfg.db_path)
-    if items and args.update and args.file:
-        # An export file names chats by id, so it can replace any chat imported earlier:
-        # show which ones and ask. (Your own webui.db is trusted.)
+    if items and args.update and not trusted:
         replace = openwebui.already_imported(db, items)
         if replace:
             print(f"--update would replace the messages of {len(replace)} existing chat(s):")
@@ -81,7 +85,7 @@ def cmd_import(args, cfg) -> int:
                 return 1
     if items:
         stats = openwebui.import_chats(db, items, uploads, update=args.update,
-                                       fill_summaries=not args.file)
+                                       fill_summaries=trusted)
         print(f"chats: {stats['imported']} imported, {stats['updated']} updated, "
               f"{stats['skipped']} already present (use --update to re-import), {stats['empty']} empty"
               + (f", {stats['missing_files']} attachments not found" if stats["missing_files"] else "")
@@ -95,6 +99,18 @@ def cmd_import(args, cfg) -> int:
             except sqlite3.Error as e:
                 print(f"memories: cannot read {safe(str(db_path))}: {safe(str(e))}", file=sys.stderr)
                 return 1
+            if not trusted:
+                new = openwebui.new_memories(db, rows)
+                if new:
+                    print(f"{safe(str(db_path))} is not the Open WebUI database found"
+                          f" automatically. These {len(new)} memories would be added to every"
+                          " chat's prompt:")
+                    for r in new:
+                        print("  - " + " ".join(safe(r["content"]).split())[:200])
+                    from amoeba.repl import ask_yes
+                    if not ask_yes("Import these memories? [y/N] ", default=False):
+                        print("memories: none imported")
+                        return 0
             stats = openwebui.import_memories(db, rows)
             print(f"memories: {stats['imported']} imported, {stats['skipped']} already present or deleted")
         else:
@@ -175,7 +191,7 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("import", help="import chats and memories from Open WebUI")
     s.add_argument("source", choices=["openwebui"])
     s.add_argument("file", nargs="?", help="export JSON (default: read Open WebUI's webui.db directly)")
-    s.add_argument("--db", help="path to Open WebUI's webui.db (auto-detected if omitted)")
+    s.add_argument("--db", help="path to Open WebUI's webui.db (auto-detected if omitted; a named database's memories are shown and confirmed before import)")
     s.add_argument("--uploads", help="Open WebUI uploads dir for attachments (auto-detected)")
     s.add_argument("--match", help="only chats whose title contains this text")
     s.add_argument("--select", action="store_true", help="pick chats interactively")
