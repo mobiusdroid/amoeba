@@ -112,8 +112,8 @@ Environment variables override the file:
 ## Usage
 
 ```bash
-amoeba                 # resume your last chat (or start one)
-amoeba new             # start a new chat
+amoeba                 # start a new chat (/list and /open to continue an earlier one)
+amoeba new             # the same
 amoeba new "Title" --system "You are a terse assistant."
 amoeba open 5          # open chat #5 (or: amoeba open "sarracenia")
 amoeba list            # list chats

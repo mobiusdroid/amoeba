@@ -30,7 +30,7 @@ def make_repl(inputs):
     r = Repl.__new__(Repl)                   # no terminal, server or real database needed
     r.session, r.db, r.chat_id = FakeSession(inputs), FakeDB(), 1
     r.pending, r.next_default, r.bg, r.suggestion_count = [], "", None, 0
-    r.banner = r.cleanup_empty = lambda: None
+    r.banner = lambda: None
     r.commands = {"file": r.cmd_file, "quit": r.cmd_quit}
     return r
 

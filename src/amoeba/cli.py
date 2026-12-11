@@ -242,8 +242,9 @@ def main(argv: list[str] | None = None) -> int:
     from amoeba.client import Client
     from amoeba.repl import Repl
 
+    chat_id, title, system = None, "", None     # a new chat, saved at its first message
     if args.cmd == "new":
-        chat_id = db.create_chat(args.title, args.system)
+        title, system = args.title, args.system
     elif args.cmd == "open":
         key = args.chat.lstrip("#")
         chat = db.get_chat(int(key)) if key.isdigit() else None
@@ -259,15 +260,10 @@ def main(argv: list[str] | None = None) -> int:
             print(f"no chat matching {args.chat!r}", file=sys.stderr)
             return 1
         chat_id = chat["id"]
-    else:
-        last = db.get_state("last_chat_id")
-        chat = db.get_chat(int(last)) if last and last.isdigit() else None
-        chat_id = chat["id"] if chat else db.create_chat()
-    db.set_state("last_chat_id", chat_id)
 
     client = Client(cfg)
     try:
-        Repl(cfg, db, client, chat_id).run()
+        Repl(cfg, db, client, chat_id, title=title, system_prompt=system).run()
     finally:
         client.close()
         db.close()

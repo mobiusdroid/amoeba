@@ -64,7 +64,8 @@ Typing
   Pasting multi-line text is safe: it is inserted, not sent.
 
 Chats
-  /new [title]               start a new chat
+  /new [title]               start a new chat (saved when you send its first
+                             message; amoeba also starts on a new chat)
   /list [n], /ls [n]         recent chats (default 20)
   /open <id|title>           switch chat (no argument: list chats)
   /rename <title>            rename this chat
@@ -101,7 +102,8 @@ Long chats (older messages become a summary once the context is ~85% full)
 
 Memories (included in every chat)
   /remember <text>           save a memory
-  /remember -c <text>        save a memory for this chat only
+  /remember -c <text>        save a memory for this chat only (once the
+                             chat is saved)
   /memories                  list (all-chat ones and this chat's)
   /memories edit             add, change or delete them in your editor
   /forget <id>...            delete by number, e.g. /forget 3 7 or #3,#7
@@ -227,29 +229,50 @@ class ChatHistory(History):
     what was typed in it, and deleting a message (/undo) deletes the input that sent it.
     With input_history = false it is kept in memory for this session only.
 
+    A new chat that isn't saved yet (chat_id None) keeps its inputs in memory; save()
+    stores them once the chat is saved, and they are gone if it never is.
+
     prompt_toolkit reloads the history at every prompt, so switch() takes effect at the
     next one."""
 
-    def __init__(self, db: DB, chat_id: int, keep: bool = True):
+    def __init__(self, db: DB, chat_id: int | None, keep: bool = True):
         super().__init__()
         self.db, self.chat_id, self.keep = db, chat_id, keep
         self.session_only: dict[int, list[str]] = {}    # keep=False: chat id -> inputs
+        self.unsaved: list[str] = []                    # typed in the chat not saved yet
         self.last: tuple[int, str] | None = None        # (id, text) of the latest stored input
 
-    def switch(self, chat_id: int):
+    def switch(self, chat_id: int | None):
         self.chat_id = chat_id
+        self.unsaved = []
         self.reload()
+
+    def save(self, chat_id: int):
+        """The new chat was just saved as chat_id: keep what was typed in it."""
+        entries, self.unsaved, self.chat_id = self.unsaved, [], chat_id
+        if not self.keep:
+            self.session_only[chat_id] = entries
+            return
+        for string in entries:
+            self.last = (self.db.add_input(chat_id, string), string)
+        self.db.trim_inputs(chat_id, HISTORY_KEEP)
 
     def reload(self):
         """Read the history again at the next prompt (after something was deleted)."""
         self._loaded, self._loaded_strings, self.last = False, [], None
 
     def load_history_strings(self):
+        if self.chat_id is None:
+            return self.unsaved[::-1]
         if self.keep:
             return self.db.inputs(self.chat_id)
         return self.session_only.get(self.chat_id, [])[::-1]
 
     def store_string(self, string: str):
+        if self.chat_id is None:
+            self.unsaved.append(string)
+            del self.unsaved[:-HISTORY_KEEP]
+            return
         if not self.keep:
             entries = self.session_only.setdefault(self.chat_id, [])
             entries.append(string)
@@ -265,7 +288,7 @@ class ChatHistory(History):
             self.last = None
 
 
-def chat_history(cfg: Config, db: DB, chat_id: int) -> ChatHistory:
+def chat_history(cfg: Config, db: DB, chat_id: int | None) -> ChatHistory:
     """With input_history = false, inputs stored by earlier sessions are deleted."""
     if not cfg.input_history:
         db.delete_inputs()
@@ -278,9 +301,13 @@ def _one_line(text: str, width: int = 70) -> str:
 
 
 class Repl:
-    def __init__(self, cfg: Config, db: DB, client: Client, chat_id: int):
+    def __init__(self, cfg: Config, db: DB, client: Client, chat_id: int | None,
+                 title: str = "", system_prompt: str | None = None):
+        """chat_id None: a new chat, saved (with this title and system prompt) when the
+        first message is sent."""
         self.cfg, self.db, self.client = cfg, db, client
         self.chat_id = chat_id
+        self.draft = {"title": title, "system_prompt": system_prompt}
         self.est = Estimator()
         self.markdown = cfg.render_markdown and TTY
         self.pending: list[Attachment] = []
@@ -372,7 +399,6 @@ class Repl:
         if self.bg and self.bg["thread"].is_alive():
             self.bg["cancel"].set()
             self.bg["thread"].join(timeout=5)
-        self.cleanup_empty()
 
     def report_error(self, e: Exception, command: str | None, unsaved: bool, typed: str):
         what = f"{safe(command)} failed" if command else "sending failed"
@@ -506,6 +532,10 @@ class Repl:
         print(dim("Enter sends · Alt+Enter new line · /help for commands"))
 
     def show_chat(self, last: int = 2):
+        if self.chat_id is None:
+            print(bold(safe(self.draft["title"]) or "New chat")
+                  + dim(" · saved when you send the first message · /list and /open for earlier chats"))
+            return
         chat = self.db.get_chat(self.chat_id)
         msgs = self.db.messages(self.chat_id)
         print(bold(f"#{chat['id']} {safe(chat['title']) or '(new chat)'}") + dim(f" · {len(msgs)} messages"))
@@ -675,6 +705,8 @@ class Repl:
         attachments = self.pending + inline
         if any(a.kind == "image" for a in attachments) and self.client.vision() is False:
             print(yellow("! the server reports no vision support; the image will probably be ignored"))
+        if self.chat_id is None:
+            self.save_new_chat()
         mid = self.db.add_message(self.chat_id, "user", text)
         if typed is not None:
             self.history.link(typed, mid)
@@ -686,35 +718,40 @@ class Repl:
             first = next((ln for ln in text.splitlines() if ln.strip()), "")
             title = _one_line(first, 60) or (attachments[0].name if attachments else "")
             self.db.update_chat(self.chat_id, title=title)
-        self.db.set_state("last_chat_id", self.chat_id)
         self.generate()
+
+    def save_new_chat(self):
+        """Save the new chat: its first message is about to be stored."""
+        self.chat_id = self.db.create_chat(self.draft["title"], self.draft["system_prompt"])
+        self.history.save(self.chat_id)
+
+    def not_saved(self, what: str = "nothing in this chat yet") -> bool:
+        """True (after saying so) if the current chat is a new one that isn't saved yet."""
+        if self.chat_id is None:
+            print(dim(what))
+            return True
+        return False
 
     # -- chat commands -------------------------------------------------------
     def cmd_help(self, arg):
         print(HELP.rstrip())
 
-    def cleanup_empty(self):
-        """Drop the current chat if it was never used, so /new and quitting don't leave clutter."""
-        chat = self.db.get_chat(self.chat_id)
-        if (chat and not chat["title"] and chat["system_prompt"] is None
-                and not self.db.message_count(self.chat_id)
-                and not any(m["chat_id"] == self.chat_id for m in self.db.memories(self.chat_id))):
-            self.db.delete_chat(self.chat_id)
-
-    def switch(self, chat_id: int):
-        if chat_id != self.chat_id:
-            self.cleanup_empty()
+    def switch(self, chat_id: int | None, title: str = ""):
+        """Go to a saved chat, or with None to a new one (not saved until its first message)."""
         self.chat_id = chat_id
+        self.draft = {"title": title, "system_prompt": None}
         self.history.switch(chat_id)
-        self.db.set_state("last_chat_id", chat_id)
         self.show_chat(last=2)
 
     def cmd_new(self, arg):
-        self.switch(self.db.create_chat(arg))
+        self.switch(None, arg)
 
     def cmd_list(self, arg):
         rows = self.db.list_chats(int(arg) if arg.isdigit() else 20)
-        if not rows:
+        if self.chat_id is None:
+            print(f"* {'new':<5} {dim('(not saved yet)')}"
+                  + (f"  {safe(self.draft['title'])}" if self.draft["title"] else ""))
+        elif not rows:
             print(dim("no chats yet"))
         for c in rows:
             mark = "*" if c["id"] == self.chat_id else " "
@@ -750,6 +787,10 @@ class Repl:
         if not arg:
             print(dim("usage: /rename <new title>"))
             return
+        if self.chat_id is None:
+            self.draft["title"] = arg
+            print(dim(f"renamed to {arg!r} (saved with your first message)"))
+            return
         self.db.update_chat(self.chat_id, title=arg)
         print(dim(f"renamed to {arg!r}"))
 
@@ -766,6 +807,8 @@ class Repl:
             print(dim(f"titled {safe(title[:80])!r}"))
 
     def cmd_delete(self, arg):
+        if not arg and self.not_saved("this chat isn't saved yet; nothing to delete"):
+            return
         chat = self.resolve_chat(arg) if arg else self.db.get_chat(self.chat_id)
         if not chat:
             return
@@ -776,10 +819,7 @@ class Repl:
         self.db.delete_chat(chat["id"])
         print(dim("deleted"))
         if chat["id"] == self.chat_id:
-            self.chat_id = self.db.create_chat()
-            self.history.switch(self.chat_id)
-            self.db.set_state("last_chat_id", self.chat_id)
-            self.show_chat()
+            self.switch(None)
 
     def cmd_search(self, arg):
         if not arg:
@@ -793,19 +833,25 @@ class Repl:
                   f"{dim(r['role'] + ':')} {_one_line(r['snippet'], 90)}")
 
     def cmd_history(self, arg):
+        if self.not_saved():
+            return
         msgs = self.db.messages(self.chat_id)
         n = int(arg) if arg.isdigit() else 10
         self.print_messages(msgs[-n:])
 
     def cmd_system(self, arg):
-        chat = self.db.get_chat(self.chat_id)
+        chat = self.draft if self.chat_id is None else self.db.get_chat(self.chat_id)
         if not arg:
             if chat["system_prompt"] is None:
-                print(dim("using config default:"), self.cfg.system_prompt or dim("(none)"))
+                print(dim("using config default:"), safe(self.cfg.system_prompt) or dim("(none)"))
             else:
                 print(safe(chat["system_prompt"]) or dim("(none)"))
             return
         value = None if arg == "-" else ("" if arg == "none" else arg)
+        if self.chat_id is None:
+            self.draft["system_prompt"] = value
+            print(dim("system prompt set (saved with your first message)"))
+            return
         self.db.update_chat(self.chat_id, system_prompt=value)
         print(dim("system prompt updated (the next reply reprocesses the full prompt)"))
 
@@ -907,6 +953,10 @@ class Repl:
         if not content:
             print(dim("usage: /remember <text>   or   /remember -c <text> (this chat only)"))
             return
+        if chat_only and self.chat_id is None:
+            print(dim("this chat isn't saved yet, so it can't have its own memories: send a"
+                      " message first, or use /remember <text> for a memory in every chat"))
+            return
         mid = self.db.add_memory(content, chat_id=self.chat_id if chat_only else None)
         print(dim(f"remembered (#{mid}{', this chat only' if chat_only else ''})"))
 
@@ -925,7 +975,9 @@ class Repl:
     def edit_memories(self):
         mems = self.db.memories(self.chat_id)
         lines = ["# Each memory starts with a line '=== <id>'. Add new ones under '=== new'.",
-                 "# Append ' chat' to the marker to scope a new memory to this chat only.",
+                 "# Append ' chat' to the marker to scope a new memory to this chat only."
+                 if self.chat_id is not None else
+                 "# This chat isn't saved yet, so new memories here are for every chat.",
                  "# Delete a block to forget that memory. These header lines are ignored.", ""]
         for m in mems:
             lines += [f"=== {m['id']}{' chat' if m['chat_id'] else ''}", m["content"].strip(), ""]
@@ -951,6 +1003,10 @@ class Repl:
                     changed += 1
                 elif not content:
                     seen.discard(int(key))
+            elif content and chat_only and self.chat_id is None:
+                # Never made global instead: it was meant for this chat alone.
+                print(yellow("! not added (this chat isn't saved yet; send a message first):"))
+                print(f"  {safe(content)}")
             elif content:
                 self.db.add_memory(content, chat_id=self.chat_id if chat_only else None)
                 added += 1
@@ -1000,6 +1056,8 @@ class Repl:
 
     # -- misc ------------------------------------------------------------------
     def cmd_context(self, arg):
+        if self.not_saved():
+            return
         if arg == "reset":
             self.db.update_chat(self.chat_id, context_start_id=0)
             print(dim("the full history will be sent again (trimmed, and compacted if needed, when it doesn't fit)"))
@@ -1030,6 +1088,8 @@ class Repl:
         return sum(1 for m in msgs if m["id"] <= upto), len(msgs)
 
     def cmd_summary(self, arg):
+        if self.not_saved():
+            return
         chat = self.db.get_chat(self.chat_id)
         if arg == "edit":
             text = self.editor(chat["summary"] or "")
@@ -1098,6 +1158,8 @@ class Repl:
     def cmd_export(self, arg):
         parts = shlex.split(arg)
         fmt = parts[0] if parts else "markdown"
+        if self.not_saved("nothing to export yet"):
+            return
         if fmt not in exporters.FORMATS:
             print(red(f"! format must be one of: {', '.join(exporters.FORMATS)}"))
             return
@@ -1121,7 +1183,7 @@ class Repl:
             print(f"vision   {self.client.vision()}")
         print(f"config   {self.cfg.path}{'' if self.cfg.path.exists() else ' (not created; run: amoeba config)'}")
         print(f"database {self.cfg.db_path}")
-        print(f"chat     #{self.chat_id}")
+        print(f"chat     {'new (not saved yet)' if self.chat_id is None else f'#{self.chat_id}'}")
 
     def cmd_quit(self, arg):
         raise Quit
