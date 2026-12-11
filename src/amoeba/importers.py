@@ -347,9 +347,10 @@ def already_present(db: DB, chats: list[Chat]) -> list[tuple]:
 
 
 def import_chats(db: DB, chats: list[Chat], *, update: bool = False) -> dict:
-    """Store the chats. A chat already present is skipped, or with update=True replaced
-    (the caller has asked first). A file never adds a summary to a chat that is already
-    there: it could name one of your chats by its id and slip a summary into its prompts."""
+    """Store the chats. A chat already present is skipped: the file could name one of your
+    chats by its id and slip a summary or system prompt into its prompts. With update=True
+    it is replaced whole (messages, title, system prompt, summary), after the caller has
+    listed it and asked."""
     stats = {"imported": 0, "updated": 0, "skipped": 0, "empty": 0, "notes": Counter()}
     for c in chats:
         existing = db.find_chat_by_uuid(c.id)

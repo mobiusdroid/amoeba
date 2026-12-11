@@ -191,11 +191,11 @@ amoeba import memories amoeba-memories.json       # what `amoeba export memories
   attachments, images, timestamps, models, reasoning and the summary.
 - **Safe to run again:** a chat whose `id` is already in your database is skipped.
   Chats without an `id` get one computed from their messages, so the same file never
-  adds them twice. `--update` replaces chats that are already here, keeping their number
-  and chat-only memories. It lists them and asks first: the file names chats by id, so it
-  could name any of yours.
-- **The file is treated as someone else's.** It never adds a summary to a chat you
-  already have. Images must be embedded as `data:` URLs; links are never downloaded, so
+  adds them twice. `--update` replaces chats that are already here (messages, title,
+  system prompt and summary), keeping their number and chat-only memories. It lists them
+  and asks first: the file names chats by id, so it could name any of yours.
+- **The file is treated as someone else's.** Without `--update` it never changes a chat
+  you already have, not even to add a summary. Images must be embedded as `data:` URLs; links are never downloaded, so
   a file can't make amoeba contact a server. They're kept as placeholders. Lines that
   can't be read are listed and skipped, and the rest is imported.
 - **What amoeba has no place for is skipped, with a count:** `tool` messages, tool

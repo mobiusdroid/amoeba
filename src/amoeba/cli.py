@@ -58,7 +58,8 @@ def cmd_import_chats(args, cfg) -> int:
     if args.update:
         replace = importers.already_present(db, chats)
         if replace:
-            print(f"--update would replace the messages of {len(replace)} existing chat(s):")
+            print(f"--update would replace {len(replace)} existing chat(s) with the file's"
+                  " version (messages, title, system prompt and summary):")
             for row, c in replace:
                 print(f"  #{row['id']:<4} {safe(row['title'] or '(untitled)')}"
                       f"  <- {safe(c.title)}")

@@ -149,6 +149,7 @@ def test_update_asks_and_no_keeps_the_chat(env, tmp_path, capsys, answer):
     assert code == 1 and len(asked) == 1
     out = capsys.readouterr().out
     assert "would replace" in out and "my own chat" in out and "evil" in out
+    assert "(messages, title, system prompt and summary)" in out   # all of it, not just messages
     assert [m["content"] for m in open_db().messages(mine)] == ["precious"]
 
 
