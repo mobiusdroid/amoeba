@@ -193,6 +193,7 @@ amoeba import openwebui --select                  # pick chats by number
 amoeba import openwebui --match "sarracenia"      # only matching titles
 amoeba import openwebui --no-memories             # chats only
 amoeba import openwebui --no-chats                # memories only
+amoeba import openwebui --user me@example.com     # one account's data (shared Open WebUI)
 ```
 
 Notes:
@@ -207,6 +208,11 @@ Notes:
   so amoeba asks before replacing chats, lists memories from a `--db` database and asks
   before adding them (memories go into every chat), and never adds their summaries to
   chats you already have.
+- **Several Open WebUI accounts:** one `webui.db` holds every account's chats and
+  memories. If more than one account has any, amoeba lists them and asks whose to import
+  (Enter cancels), or takes `--user` with an email, username or user id. A database with
+  one account imports without asking. Chats in an export file are not filtered; the
+  memories that come with them from `webui.db` are.
 - **Compaction summaries** that Open WebUI wrote are imported too. Running the import again
   from the `webui.db` amoeba finds by itself adds them to chats imported by an older amoeba
   version (an export file or `--db` never adds a summary to a chat that is already there).

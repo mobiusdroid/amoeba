@@ -31,6 +31,39 @@ def _parse_selection(text: str, n: int) -> list[int]:
     return sorted(i for i in picked if 0 <= i < n)
 
 
+def _pick_owner(db_path: Path, wanted: str | None):
+    """Whose data to import from a webui.db: a stored user id, openwebui.ALL when the
+    database has a single owner and --user wasn't given, or None to stop. One webui.db
+    holds every Open WebUI account, and importing someone else's memories would put them
+    into every chat's prompt, so with several owners amoeba asks (or takes --user)."""
+    owners = openwebui.data_owners(db_path)
+    if wanted is not None:
+        hits = [o for o in owners if openwebui.owner_matches(o, wanted)]
+        if len(hits) == 1:
+            return hits[0]["id"]
+        print(f"--user {safe(wanted)}: "
+              + ("several users match" if hits else "no user with chats or memories matches")
+              + (" (use the user id)" if hits else ""), file=sys.stderr)
+        for o in hits or owners:
+            print(f"  {safe(openwebui.owner_label(o))}  id {safe(str(o['id']))}", file=sys.stderr)
+        return None
+    if len(owners) <= 1:
+        return openwebui.ALL
+    print(f"This Open WebUI database holds data for {len(owners)} users:")
+    for i, o in enumerate(owners, 1):
+        print(f"  {i}. {safe(openwebui.owner_label(o))}   "
+              f"{o['chats']} chat(s), {o['memories']} memor{'y' if o['memories'] == 1 else 'ies'}")
+    try:
+        answer = input(f"Import whose data? [1-{len(owners)}, Enter = cancel] ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        answer = ""
+    if answer.isdigit() and 1 <= int(answer) <= len(owners):
+        return owners[int(answer) - 1]["id"]
+    print("nothing imported (--user picks a user without asking)")
+    return None
+
+
 def cmd_import(args, cfg) -> int:
     if args.db:
         db_path = Path(args.db).expanduser()
@@ -41,13 +74,25 @@ def cmd_import(args, cfg) -> int:
     uploads = Path(args.uploads).expanduser() if args.uploads else (data_dir / "uploads" if data_dir else None)
     print(f"Open WebUI data dir: {data_dir or 'not found (use --db / --uploads)'}")
 
+    # An export file is one person's chats; the database may hold several people's.
+    user = openwebui.ALL
+    needs_db = (not args.no_chats and not args.file) or not args.no_memories
+    if needs_db and db_path and db_path.exists():
+        try:
+            user = _pick_owner(db_path, args.user)
+        except sqlite3.Error as e:
+            print(f"cannot read {safe(str(db_path))}: {safe(str(e))}", file=sys.stderr)
+            return 1
+        if user is None:
+            return 1
+
     items: list[dict] = []
     if not args.no_chats:
         if args.file:
             items = openwebui.load_export(Path(args.file).expanduser())
         elif db_path and db_path.exists():
             try:
-                items = openwebui.load_chats_from_db(db_path)
+                items = openwebui.load_chats_from_db(db_path, user)
             except sqlite3.Error as e:
                 print(f"cannot read {safe(str(db_path))}: {safe(str(e))}", file=sys.stderr)
                 return 1
@@ -95,7 +140,7 @@ def cmd_import(args, cfg) -> int:
     if not args.no_memories:
         if db_path and db_path.exists():
             try:
-                rows = openwebui.load_memories_from_db(db_path)
+                rows = openwebui.load_memories_from_db(db_path, user)
             except sqlite3.Error as e:
                 print(f"memories: cannot read {safe(str(db_path))}: {safe(str(e))}", file=sys.stderr)
                 return 1
@@ -193,6 +238,9 @@ def main(argv: list[str] | None = None) -> int:
     s.add_argument("file", nargs="?", help="export JSON (default: read Open WebUI's webui.db directly)")
     s.add_argument("--db", help="path to Open WebUI's webui.db (auto-detected if omitted; a named database's memories are shown and confirmed before import)")
     s.add_argument("--uploads", help="Open WebUI uploads dir for attachments (auto-detected)")
+    s.add_argument("--user", help="whose chats and memories to import when the database holds"
+                   " several Open WebUI accounts: email, username or user id (asked otherwise;"
+                   " chats in an export file are not filtered)")
     s.add_argument("--match", help="only chats whose title contains this text")
     s.add_argument("--select", action="store_true", help="pick chats interactively")
     s.add_argument("--list", action="store_true", help="list chats that would be imported and stop")

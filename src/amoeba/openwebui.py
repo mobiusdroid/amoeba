@@ -158,14 +158,79 @@ def _messages_from_table(con: sqlite3.Connection, chat_id: str) -> dict:
     return msgs
 
 
-def load_chats_from_db(db_path: Path) -> list[dict]:
+# -- whose data: one webui.db holds the chats and memories of every Open WebUI account ----
+
+ALL = object()      # load every user's rows (a database with a single owner)
+
+
+def _has_user_column(con: sqlite3.Connection, table: str) -> bool:
+    return con.execute("SELECT 1 FROM pragma_table_info(?) WHERE name = 'user_id'",
+                       (table,)).fetchone() is not None
+
+
+def _rows(con: sqlite3.Connection, table: str, order: str, user) -> list:
+    """SELECT * from chat or memory, only `user`'s rows unless user is ALL. A table without
+    a user_id column (an old or hand-made database) can't be split by owner and is read
+    whole. `IS` matches the stored value exactly, NULL included."""
+    sql = f"SELECT * FROM {table}"     # table and order are constants, never input
+    if user is not ALL and _has_user_column(con, table):
+        return con.execute(f"{sql} WHERE user_id IS ? ORDER BY {order}", (user,)).fetchall()
+    return con.execute(f"{sql} ORDER BY {order}").fetchall()
+
+
+def data_owners(db_path: Path) -> list[dict]:
+    """The users who own chats or memories in a webui.db, most data first: dicts with the
+    stored user id (any type: the database is read as untrusted), name, email and username
+    from the user table (None when unknown), and counts of chats and memories."""
+    con = _ro_connect(db_path)
+    try:
+        owners: dict = {}
+        for table, key in (("chat", "chats"), ("memory", "memories")):
+            if not con.execute("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?",
+                               (table,)).fetchone() or not _has_user_column(con, table):
+                continue
+            for uid, n in con.execute(f"SELECT user_id, count(*) FROM {table} GROUP BY user_id"):
+                o = owners.setdefault(uid, {"id": uid, "name": None, "email": None,
+                                            "username": None, "chats": 0, "memories": 0})
+                o[key] += n
+        if owners and con.execute(
+                "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'user'").fetchone():
+            for r in con.execute('SELECT * FROM "user"'):
+                r = dict(r)
+                o = owners.get(r.get("id")) if isinstance(r.get("id"), str) else None
+                if o:
+                    o.update({k: _str(r.get(k)) for k in ("name", "email", "username")})
+        return sorted(owners.values(), key=lambda o: (-(o["chats"] + o["memories"]),
+                                                      owner_label(o)))
+    finally:
+        con.close()
+
+
+def owner_label(o: dict) -> str:
+    """"Name <email> (@username)" for a data_owners() entry; not yet made safe to print."""
+    parts = [p for p in (o["name"], o["email"] and f"<{o['email']}>",
+                         o["username"] and f"(@{o['username']})") if p]
+    if parts:
+        return " ".join(parts)
+    return "(no user)" if o["id"] is None else f"(unknown user {o['id']!r:.60})"
+
+
+def owner_matches(o: dict, wanted: str) -> bool:
+    """--user: the exact user id, or the email or username in any case."""
+    w = wanted.strip()
+    return (o["id"] == w
+            or any(isinstance(o[k], str) and o[k].casefold() == w.casefold()
+                   for k in ("email", "username")))
+
+
+def load_chats_from_db(db_path: Path, user=ALL) -> list[dict]:
     con = _ro_connect(db_path)
     try:
         has_table = con.execute(
             "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'chat_message'"
         ).fetchone()
         out = []
-        for r in con.execute("SELECT * FROM chat ORDER BY updated_at").fetchall():
+        for r in _rows(con, "chat", "updated_at", user):
             item = dict(r)
             item["chat"] = _json(item.get("chat"))
             if not isinstance(item["chat"], dict):
@@ -185,10 +250,10 @@ def load_chats_from_db(db_path: Path) -> list[dict]:
         con.close()
 
 
-def load_memories_from_db(db_path: Path) -> list[dict]:
+def load_memories_from_db(db_path: Path, user=ALL) -> list[dict]:
     con = _ro_connect(db_path)
     try:
-        return [dict(r) for r in con.execute("SELECT * FROM memory ORDER BY created_at")]
+        return [dict(r) for r in _rows(con, "memory", "created_at", user)]
     finally:
         con.close()
 
