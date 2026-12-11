@@ -133,6 +133,55 @@ def test_symlink_to_a_config_in_an_open_folder_is_refused(tmp_path):
     assert "other users can replace files in" in _refused(link)
 
 
+
+def test_config_below_a_folder_others_can_write_is_refused(tmp_path):
+    # Whoever can write to `shared` can rename `mine` away and put their own in its place.
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    p = _cfg_in(shared / "mine")
+    shared.chmod(0o777)
+    try:
+        assert f"other users can replace files in {shared}" in _refused(p)
+    finally:
+        shared.chmod(0o700)
+
+
+def test_config_reached_through_a_symlink_in_an_open_folder_is_refused(tmp_path):
+    real = _cfg_in(tmp_path / "private")
+    shared = tmp_path / "shared"
+    shared.mkdir()
+    (shared / "link").symlink_to(tmp_path / "private")      # others could swap this link
+    shared.chmod(0o777)
+    try:
+        assert f"other users can replace files in {shared}" in _refused(shared / "link" / real.name)
+    finally:
+        shared.chmod(0o700)
+
+
+def test_folders_above_home_are_not_checked(tmp_path, monkeypatch):
+    # Like ssh: the walk up stops at the home folder.
+    above = tmp_path / "above"
+    home = above / "home"
+    home.mkdir(parents=True, mode=0o700)
+    p = _cfg_in(home / ".config")
+    above.chmod(0o777)
+    monkeypatch.setattr(config.Path, "home", classmethod(lambda cls: home))
+    try:
+        assert config.load(p).editor == "nano"
+        assert home in config._folders(p) and above not in config._folders(p)
+        home.chmod(0o777)
+        assert f"other users can replace files in {home}" in _refused(p)
+    finally:
+        home.chmod(0o700)
+        above.chmod(0o700)
+
+
+def test_folders_outside_home_are_checked_up_to_the_root(tmp_path, monkeypatch):
+    monkeypatch.setattr(config.Path, "home", classmethod(lambda cls: tmp_path / "home"))
+    folders = config._folders(_cfg_in(tmp_path / "c"))
+    assert folders[0] == (tmp_path / "c").resolve() and folders[-1] == config.Path("/")
+    assert tmp_path.resolve() in folders
+
 def test_config_owned_by_someone_else_is_refused(tmp_path, monkeypatch):
     p = _cfg_in(tmp_path / "c")
     monkeypatch.setattr(config.os, "getuid", lambda: 12345)

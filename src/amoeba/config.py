@@ -140,10 +140,36 @@ def _others_can_write(st: os.stat_result) -> bool:
     return bool(st.st_mode & 0o002 or (st.st_mode & 0o020 and not _own_group(st.st_gid)))
 
 
+def _folders(path: Path) -> list[Path]:
+    """Every folder whose entries decide which file opening `path` reads: the folders on the
+    way to it, both as written and after symlinks are followed (whoever can write to a
+    folder can swap a symlink or subfolder in it). Like ssh, the walk up stops at the home
+    folder for files inside it, and goes on to / otherwise."""
+    try:
+        home = Path.home().resolve()
+    except (RuntimeError, KeyError):
+        home = None
+
+    def up(folder: Path):
+        while True:
+            yield folder
+            if folder == home or folder.parent == folder:
+                return
+            folder = folder.parent
+
+    starts = [path.resolve().parent]
+    for written in up(Path(os.path.abspath(path)).parent):   # as written, not resolved
+        resolved = written.resolve()
+        starts.append(resolved)
+        if resolved == home:
+            break
+    return list(dict.fromkeys(f for start in starts for f in up(start)))
+
+
 def _untrusted(path: Path) -> str | None:
     """Why the config file can't be trusted, or None. Like ssh with its own config: the file
     can run a command (`editor`) and choose where chats and the key are sent, so anyone who
-    can change it, or replace it in its folder, could act as you."""
+    can change it, or replace it or a folder above it, could act as you."""
     if not hasattr(os, "getuid"):
         return None
     me = os.getuid()
@@ -153,10 +179,10 @@ def _untrusted(path: Path) -> str | None:
         return f"{real} belongs to another user"
     if _others_can_write(st):
         return f"other users can change {real}; fix with: chmod go-w {real}"
-    for folder in dict.fromkeys((path.parent.resolve(), real.parent)):
+    for folder in _folders(path):
         st = folder.stat()
         if st.st_uid not in (me, 0):
-            return f"its folder {folder} belongs to another user"
+            return f"the folder {folder} belongs to another user"
         # A sticky folder (like /tmp) lets others add files but not replace this one.
         if _others_can_write(st) and not st.st_mode & 0o1000:
             return f"other users can replace files in {folder}; fix with: chmod go-w {folder}"

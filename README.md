@@ -69,9 +69,10 @@ amoeba config          # creates ~/.config/amoeba/config.toml (prints the path)
 ```
 
 The config can run a command (`editor`) and decides where your chats and API key go, so
-amoeba refuses to use one that other users could change. That means a file or folder
-writable by others, or a file owned by another user. The error shows the `chmod` that
-fixes it.
+amoeba refuses to use one that other users could change or replace. That means a file
+owned by another user, or a file or any folder above it writable by others (checked up to
+your home folder, like ssh does; shared folders like `/tmp` are fine). The error shows the
+`chmod` that fixes it.
 
 The most important settings:
 
