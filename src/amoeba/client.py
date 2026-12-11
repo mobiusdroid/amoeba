@@ -25,12 +25,64 @@ def _error_message(err) -> str:
     return str(err)[:500]
 
 
-def _error_text(response: httpx.Response) -> str:
+# Size limits on what a server sends. Anything answering at server_url (or a URL given to
+# --to-openwebui) could otherwise send an endless body or line and use up all memory. Each
+# limit is far above anything a real server sends.
+MB = 1024 * 1024
+MAX_JSON = 32 * MB        # /props, Open WebUI's memory list
+MAX_ERROR = 64 * 1024     # the body of an error response (only 500 characters are shown)
+MAX_EVENT = 4 * MB        # one streamed event: a llama-server event holds a token or two
+MAX_REPLY = 32_000_000    # characters of one reply plus its reasoning (millions of tokens)
+
+
+class TooLarge(ServerError):
+    pass
+
+
+def read_body(response: httpx.Response, limit: int, what: str, cut: bool = False) -> bytes:
+    """The body of a streamed response, at most `limit` bytes: longer raises TooLarge, or
+    with cut=True is cut short (for error messages, where the start is enough)."""
+    length = response.headers.get("content-length", "")
+    if not cut and length.isdigit() and int(length) > limit:
+        raise TooLarge(f"{what} is larger than {limit // MB} MB; not reading it")
+    body = bytearray()
+    for chunk in response.iter_bytes():
+        body += chunk
+        if len(body) > limit:
+            if cut:
+                return bytes(body[:limit])
+            raise TooLarge(f"{what} is larger than {limit // MB} MB; stopped reading it")
+    return bytes(body)
+
+
+def _error_text(body: bytes, reason: str) -> str:
     try:
-        data = response.json()
+        data = json.loads(body)
     except ValueError:
-        return response.text[:500] or response.reason_phrase
+        return body.decode("utf-8", "replace")[:500] or reason
     return _error_message(data.get("error", data) if isinstance(data, dict) else data)
+
+
+def _lines(response: httpx.Response, limit: int) -> Iterator[str]:
+    """The lines of a streamed response, each at most `limit` bytes (else TooLarge)."""
+    line = bytearray()
+
+    def check():
+        if len(line) > limit:
+            raise TooLarge(f"the server sent an event larger than {limit // MB} MB;"
+                           " stopped reading the reply")
+
+    for chunk in response.iter_bytes():
+        *ended, rest = chunk.split(b"\n")
+        for part in ended:
+            line += part
+            check()
+            yield line.rstrip(b"\r").decode("utf-8", "replace")
+            line = bytearray()
+        line += rest
+        check()
+    if line:
+        yield line.rstrip(b"\r").decode("utf-8", "replace")
 
 
 # The server's JSON is checked before use: anything answering at server_url (a wrong port,
@@ -78,6 +130,9 @@ def http_client(url: str, key: str, **kw) -> httpx.Client:
         print(f"amoeba: warning: the API key is sent unencrypted to {url}; use https:// for"
               " a server on another machine", file=sys.stderr)
     headers = {"Authorization": f"Bearer {key}"} if key else {}
+    # Uncompressed, so the size limits above measure what is actually held in memory
+    # (a small compressed body can unpack to gigabytes).
+    headers["Accept-Encoding"] = "identity"
     return httpx.Client(base_url=url, headers=headers, trust_env=not local, **kw)
 
 
@@ -98,21 +153,25 @@ class Client:
         if self._props is None or refresh:
             self._props, self.props_error = {}, None
             try:
-                r = self.http.get("/props")
-                if r.status_code == 401:
-                    self.props_error = ("server requires an API key: set api_key in the config"
-                                        " or AMOEBA_API_KEY")
-                elif r.status_code != 200:
-                    self.props_error = f"/props returned {r.status_code}: {_error_text(r)}"
-                else:
-                    props = r.json()
-                    if isinstance(props, dict):
-                        self._props = props
+                with self.http.stream("GET", "/props") as r:
+                    if r.status_code == 401:
+                        self.props_error = ("server requires an API key: set api_key in the"
+                                            " config or AMOEBA_API_KEY")
+                    elif r.status_code != 200:
+                        body = read_body(r, MAX_ERROR, "the error", cut=True)
+                        self.props_error = (f"/props returned {r.status_code}: "
+                                            f"{_error_text(body, r.reason_phrase)}")
                     else:
-                        self.props_error = ("/props returned an unexpected response; is server_url"
-                                            " a llama-server?")
+                        props = json.loads(read_body(r, MAX_JSON, "/props"))
+                        if isinstance(props, dict):
+                            self._props = props
+                        else:
+                            self.props_error = ("/props returned an unexpected response; is"
+                                                " server_url a llama-server?")
             except httpx.HTTPError as e:
                 self.props_error = f"cannot reach {self.cfg.server_url} ({e.__class__.__name__})"
+            except TooLarge as e:
+                self.props_error = str(e)
             except ValueError:
                 self.props_error = "/props returned invalid JSON"
         return self._props
@@ -155,9 +214,10 @@ class Client:
         timings = usage = finish = None
         with self.http.stream("POST", "/v1/chat/completions", json=body) as r:
             if r.status_code != 200:
-                r.read()
-                raise ServerError(f"HTTP {r.status_code}: {_error_text(r)}")
-            for line in r.iter_lines():
+                body = read_body(r, MAX_ERROR, "the error", cut=True)
+                raise ServerError(f"HTTP {r.status_code}: {_error_text(body, r.reason_phrase)}")
+            received = 0                 # characters of reply and reasoning so far
+            for line in _lines(r, MAX_EVENT):
                 if not line.startswith("data:"):
                     continue
                 data = line[5:].strip()
@@ -180,10 +240,15 @@ class Client:
                         continue
                     delta = choice.get("delta")
                     delta = delta if isinstance(delta, dict) else {}
-                    if isinstance(delta.get("reasoning_content"), str) and delta["reasoning_content"]:
-                        yield "reasoning", delta["reasoning_content"]
-                    if isinstance(delta.get("content"), str) and delta["content"]:
-                        yield "content", delta["content"]
+                    for key, kind in (("reasoning_content", "reasoning"), ("content", "content")):
+                        piece = delta.get(key)
+                        if isinstance(piece, str) and piece:
+                            received += len(piece)
+                            if received > MAX_REPLY:
+                                # What arrived so far is kept, as after any error mid-reply.
+                                raise TooLarge(f"the reply passed {MAX_REPLY:,} characters;"
+                                               " stopped reading it")
+                            yield kind, piece
                     if isinstance(choice.get("finish_reason"), str) and choice["finish_reason"]:
                         finish = choice["finish_reason"]
                 timings = _numbers(chunk.get("timings")) or timings

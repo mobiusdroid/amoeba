@@ -689,7 +689,7 @@ def push_memories(url: str, key: str, contents: list[str], log=print) -> dict:
     Raises PushError (with the count added so far) on any failure."""
     import httpx
 
-    from amoeba.client import http_client
+    from amoeba.client import MAX_JSON, TooLarge, http_client, read_body
     stats = {"added": 0, "skipped": 0}
     url = url.rstrip("/")
 
@@ -699,9 +699,12 @@ def push_memories(url: str, key: str, contents: list[str], log=print) -> dict:
 
     with http_client(url, key, timeout=30) as http:
         try:
-            r = http.get("/api/v1/memories/")
-            r.raise_for_status()
-            data = r.json()
+            # Read with a size limit: the URL may not be Open WebUI at all.
+            with http.stream("GET", "/api/v1/memories/") as r:
+                r.raise_for_status()
+                data = json.loads(read_body(r, MAX_JSON, f"the answer from {url}"))
+        except TooLarge as e:
+            raise failed(str(e)) from None
         except httpx.HTTPStatusError as e:
             code = e.response.status_code
             hint = ": check the API key" if code in (401, 403) else ""
@@ -719,7 +722,9 @@ def push_memories(url: str, key: str, contents: list[str], log=print) -> dict:
                 stats["skipped"] += 1
                 continue
             try:
-                http.post("/api/v1/memories/add", json={"content": content}).raise_for_status()
+                # Only the status matters: the body is never read, however large.
+                with http.stream("POST", "/api/v1/memories/add", json={"content": content}) as r:
+                    r.raise_for_status()
             except httpx.HTTPStatusError as e:
                 raise failed(f"Open WebUI returned HTTP {e.response.status_code}"
                              " while adding a memory") from None
