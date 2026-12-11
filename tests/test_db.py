@@ -6,13 +6,13 @@ import sqlite3
 
 from conftest import PNG
 
-from amoeba.db import DB, load_meta
+from amoeba.db import DB, MIGRATIONS, load_meta
 
 
 def test_schema_version_and_reopen(tmp_path):
     path = tmp_path / "sub" / "chat.db"            # parent directory is created
     d = DB(path)
-    assert d.con.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert d.con.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS) + 1
     chat_id = d.create_chat("kept")
     d.close()
     d = DB(path)                                  # reopening must not re-run migrations
@@ -220,6 +220,7 @@ def _old_database_with_deleted_text(path):
     chat = _add_secrets(d)
     d.delete_chat(chat)
     d.delete_memory(d.memories(all_chats=True)[0]["id"])
+    d.con.execute("DROP TABLE input_history")      # added in version 4
     d.con.execute("PRAGMA user_version = 2")
     d.con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
     d.con.close()
@@ -230,7 +231,7 @@ def test_upgrading_scrubs_text_deleted_earlier(tmp_path):
     path = tmp_path / "chat.db"
     _old_database_with_deleted_text(path)
     d = DB(path)
-    assert d.con.execute("PRAGMA user_version").fetchone()[0] == 3
+    assert d.con.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS) + 1
     assert d.get_state("scrub_pending") is None
     d.close()
     assert _leftovers(path, tmp_path / "chat.db-wal") == set()
@@ -285,3 +286,19 @@ def test_close_does_not_wait_for_other_readers(tmp_path):
     d.close()
     assert time.monotonic() - start < 5
     other.close()
+
+
+def test_upgrading_a_version_3_database_adds_input_history(tmp_path):
+    path = tmp_path / "chat.db"
+    d = DB(path)
+    chat = d.create_chat("kept")
+    d.add_message(chat, "user", "still here")
+    d.con.execute("DROP TABLE input_history")
+    d.con.execute("PRAGMA user_version = 3")
+    d.close()
+    d = DB(path)
+    assert d.con.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert [m["content"] for m in d.messages(chat)] == ["still here"]
+    d.add_input(chat, "typed")
+    assert d.inputs(chat) == ["typed"]
+    d.close()

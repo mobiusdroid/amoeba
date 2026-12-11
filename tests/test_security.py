@@ -273,6 +273,8 @@ def _repl(db, chat_id):
     from amoeba.repl import Repl
     r = Repl.__new__(Repl)                   # no terminal or server needed
     r.db, r.chat_id, r.pending, r.next_default = db, chat_id, [], ""
+    from amoeba.repl import ChatHistory
+    r.history = ChatHistory(db, chat_id)
     return r
 
 

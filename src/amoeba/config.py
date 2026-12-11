@@ -75,9 +75,9 @@ show_stats = true
 # Editor for /edit and /memories edit ("" = $VISUAL, $EDITOR, then nano/vi).
 editor = ""
 
-# Keep what you type (the last 1000 entries) for Up-arrow recall in later sessions, in
-# input_history next to the database. false: keep it for this session only, and delete
-# the file.
+# Keep what you type in each chat (the last 1000 entries per chat) for Up-arrow recall in
+# later sessions, in the database; deleting a chat deletes them. false: keep it for this
+# session only, and delete what earlier sessions stored.
 input_history = true
 
 # Where the database lives ("" = ~/.local/share/amoeba).

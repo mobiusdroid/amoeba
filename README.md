@@ -247,7 +247,8 @@ amoeba backup                               # one-file copy of the whole databas
   `AMOEBA_OPENWEBUI_KEY`. (`--key` works too, but leaves the key in your shell history.)
 - **JSONL** is the generic format most other tools can read. Images become `image_url`
   parts with data URLs.
-- **backup** copies the SQLite database, which contains every chat, attachment and memory.
+- **backup** copies the SQLite database, which contains every chat, attachment and memory,
+  and the input history.
 - **Where files go:** without `-o`, exports and backups are written to the current folder
   under names like `amoeba-backup-20261210-1530.db`. They hold your private chats, so the
   repository's `.gitignore` excludes all of these names in case you run them here.
@@ -257,8 +258,11 @@ amoeba backup                               # one-file copy of the whole databas
 | What | Where |
 |---|---|
 | Config | `~/.config/amoeba/config.toml` |
-| Database (chats, attachments, memories) | `~/.local/share/amoeba/chat.db` |
-| Input history (Up-arrow recall: the last 1000 things you typed; `input_history = false` in the config turns it off and deletes it) | `~/.local/share/amoeba/input_history` |
+| Database (chats, attachments, memories, and input history: Up-arrow recall of the last 1000 things you typed in each chat, deleted with the chat; `input_history = false` in the config turns it off and deletes it) | `~/.local/share/amoeba/chat.db` |
+
+Older versions kept the input history of all chats in a separate file,
+`~/.local/share/amoeba/input_history`. It is no longer used and amoeba leaves it alone; it
+reminds you at startup until you delete it.
 
 ## Troubleshooting
 

@@ -17,7 +17,7 @@ from pathlib import Path
 import httpx
 from prompt_toolkit import PromptSession
 from prompt_toolkit import prompt as pt_prompt
-from prompt_toolkit.history import FileHistory, InMemoryHistory
+from prompt_toolkit.history import History
 from prompt_toolkit.formatted_text import FormattedText
 from prompt_toolkit.key_binding import KeyBindings
 from prompt_toolkit.styles import Style
@@ -32,7 +32,6 @@ from amoeba.client import Client, ServerError
 from amoeba.config import Config
 from amoeba.context import Estimator, build, merge_same_role, system_text
 from amoeba.db import DB
-from amoeba.private import private_dir, private_file
 
 TTY = sys.stdout.isatty()
 
@@ -53,7 +52,8 @@ HELP = """\
 Typing
   Enter                      send
   Alt+Enter (or Esc, Enter)  new line
-  Up / Down                  earlier inputs (last 1000 kept between sessions)
+  Up / Down                  earlier inputs in this chat (last 1000 kept;
+                             deleted with the chat)
   @path/to/file              attach a file inline (if it exists; ~ works);
                              asks before sending, listing the full paths
   //text                     send a message starting with '/'
@@ -202,47 +202,57 @@ def ask_yes(question: str, default: bool = True) -> bool:
     return answer in ("y", "yes") or (default and not answer)
 
 
-HISTORY_KEEP = 1000
+HISTORY_KEEP = 1000     # Up-arrow entries kept per chat
 
 
-def input_history(cfg: Config):
-    """Up-arrow history: everything typed, so the file is private and only the most recent
-    entries are kept. With input_history = false nothing is written, and an old file is
-    deleted."""
-    path = cfg.data_dir / "input_history"
+class ChatHistory(History):
+    """Up-arrow history of the current chat, kept in the database: deleting a chat deletes
+    what was typed in it, and deleting a message (/undo) deletes the input that sent it.
+    With input_history = false it is kept in memory for this session only.
+
+    prompt_toolkit reloads the history at every prompt, so switch() takes effect at the
+    next one."""
+
+    def __init__(self, db: DB, chat_id: int, keep: bool = True):
+        super().__init__()
+        self.db, self.chat_id, self.keep = db, chat_id, keep
+        self.session_only: dict[int, list[str]] = {}    # keep=False: chat id -> inputs
+        self.last: tuple[int, str] | None = None        # (id, text) of the latest stored input
+
+    def switch(self, chat_id: int):
+        self.chat_id = chat_id
+        self.reload()
+
+    def reload(self):
+        """Read the history again at the next prompt (after something was deleted)."""
+        self._loaded, self._loaded_strings, self.last = False, [], None
+
+    def load_history_strings(self):
+        if self.keep:
+            return self.db.inputs(self.chat_id)
+        return self.session_only.get(self.chat_id, [])[::-1]
+
+    def store_string(self, string: str):
+        if not self.keep:
+            entries = self.session_only.setdefault(self.chat_id, [])
+            entries.append(string)
+            del entries[:-HISTORY_KEEP]
+            return
+        self.last = (self.db.add_input(self.chat_id, string), string)
+        self.db.trim_inputs(self.chat_id, HISTORY_KEEP)
+
+    def link(self, typed: str, message_id: int):
+        """Tie the latest input to the message it sent, if `typed` is that input."""
+        if self.last and self.last[1].rstrip() == typed:
+            self.db.link_input(self.last[0], message_id)
+            self.last = None
+
+
+def chat_history(cfg: Config, db: DB, chat_id: int) -> ChatHistory:
+    """With input_history = false, inputs stored by earlier sessions are deleted."""
     if not cfg.input_history:
-        path.unlink(missing_ok=True)
-        return InMemoryHistory()
-    private_dir(cfg.data_dir)
-    private_file(path)
-    trim_history(path, HISTORY_KEEP)
-    return FileHistory(str(path))
-
-
-def trim_history(path: Path, keep: int):
-    """Keep the last `keep` entries of a prompt_toolkit history file. Each entry is a
-    "# <time>" line followed by its "+<line>" lines."""
-    entries: list[list[bytes]] = []
-    current: list[bytes] = []
-    with open(path, "rb") as f:
-        for line in f:
-            if not line.startswith(b"+") and current and current[-1].startswith(b"+"):
-                entries.append(current)
-                current = []
-            current.append(line)
-    if any(line.startswith(b"+") for line in current):
-        entries.append(current)
-    if len(entries) <= keep:
-        return
-    # Write the kept entries to a new private file, then swap it in.
-    fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".input_history.")
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.writelines(line for entry in entries[-keep:] for line in entry)
-        os.replace(tmp, path)
-    except BaseException:
-        os.unlink(tmp)
-        raise
+        db.delete_inputs()
+    return ChatHistory(db, chat_id, keep=cfg.input_history)
 
 
 def _one_line(text: str, width: int = 70) -> str:
@@ -269,8 +279,9 @@ class Repl:
         def _newline(event):
             event.current_buffer.insert_text("\n")
 
+        self.history = chat_history(cfg, db, chat_id)
         self.session = PromptSession(
-            history=input_history(cfg),
+            history=self.history,
             key_bindings=kb,
             multiline=True,
             # Every line of your input starts with a cyan bar.
@@ -468,6 +479,12 @@ class Repl:
             print(dim(f"{safe(self.client.model_name()) or 'model'} · server context {self.client.n_ctx():,}{limit}"
                       f" · vision {vision} · {self.cfg.server_url}"))
         self.show_chat(last=2)
+        old = self.cfg.data_dir / "input_history"
+        if old.exists():
+            print()
+            print(yellow(f"! {safe(str(old))} is no longer used: Up-arrow history is now kept"
+                         " per chat in the database. It holds what you typed before; delete it"
+                         f" when you like: rm {safe(shlex.quote(str(old)))}"))
         print()
         print(dim("Enter sends · Alt+Enter new line · /help for commands"))
 
@@ -641,6 +658,8 @@ class Repl:
         if any(a.kind == "image" for a in attachments) and self.client.vision() is False:
             print(yellow("! the server reports no vision support; the image will probably be ignored"))
         mid = self.db.add_message(self.chat_id, "user", text)
+        if typed is not None:
+            self.history.link(typed, mid)
         for a in attachments:
             self.db.add_attachment(mid, a.kind, a.name, a.mime, data=a.data, text=a.text)
         self.pending = []
@@ -668,6 +687,7 @@ class Repl:
         if chat_id != self.chat_id:
             self.cleanup_empty()
         self.chat_id = chat_id
+        self.history.switch(chat_id)
         self.db.set_state("last_chat_id", chat_id)
         self.show_chat(last=2)
 
@@ -739,6 +759,7 @@ class Repl:
         print(dim("deleted"))
         if chat["id"] == self.chat_id:
             self.chat_id = self.db.create_chat()
+            self.history.switch(self.chat_id)
             self.db.set_state("last_chat_id", self.chat_id)
             self.show_chat()
 
@@ -815,7 +836,8 @@ class Repl:
             for a in atts.get(last["id"], []):
                 if a["data"] or a["text"]:
                     self.pending.append(Attachment(a["kind"], a["name"], a["mime"], a["data"], a["text"]))
-            self.db.delete_message(last["id"])
+            self.db.delete_message(last["id"])      # (and the input that sent it)
+            self.history.reload()
             self.next_default = last["content"]
         print(dim("removed the last exchange; your message is back in the prompt"))
 

@@ -94,6 +94,19 @@ MIGRATIONS = [
     """
     INSERT INTO messages_fts(messages_fts) VALUES ('rebuild');
     """,
+    # Up-arrow history, per chat (it was a plain file shared by all chats). Deleting a chat
+    # deletes what was typed in it; deleting a message (/undo) deletes the input that sent it.
+    """
+    CREATE TABLE input_history (
+        id INTEGER PRIMARY KEY,
+        chat_id INTEGER NOT NULL REFERENCES chats(id) ON DELETE CASCADE,
+        message_id INTEGER REFERENCES messages(id) ON DELETE CASCADE,
+        text TEXT NOT NULL,
+        created_at REAL NOT NULL
+    );
+    CREATE INDEX input_history_chat ON input_history(chat_id, id);
+    CREATE INDEX input_history_message ON input_history(message_id);
+    """,
 ]
 SCRUB_VERSION = 3    # upgrading past this version scrubs what was deleted before it
 
@@ -370,6 +383,36 @@ class DB:
     def delete_messages(self, chat_id: int):
         with self.con:
             self.con.execute("DELETE FROM messages WHERE chat_id = ?", (chat_id,))
+
+    # -- input history (Up-arrow recall) -------------------------------------------
+    def add_input(self, chat_id: int, text: str) -> int:
+        with self.con:
+            cur = self.con.execute(
+                "INSERT INTO input_history (chat_id, text, created_at) VALUES (?,?,?)",
+                (chat_id, text, time.time()))
+        return cur.lastrowid
+
+    def link_input(self, input_id: int, message_id: int):
+        """Tie an input to the message it sent, so deleting the message deletes it too."""
+        with self.con:
+            self.con.execute("UPDATE input_history SET message_id = ? WHERE id = ?",
+                             (message_id, input_id))
+
+    def inputs(self, chat_id: int) -> list[str]:
+        """What was typed in a chat, most recent first."""
+        return [r[0] for r in self.con.execute(
+            "SELECT text FROM input_history WHERE chat_id = ? ORDER BY id DESC", (chat_id,))]
+
+    def trim_inputs(self, chat_id: int, keep: int):
+        with self.con:
+            self.con.execute(
+                "DELETE FROM input_history WHERE chat_id = ? AND id NOT IN"
+                " (SELECT id FROM input_history WHERE chat_id = ? ORDER BY id DESC LIMIT ?)",
+                (chat_id, chat_id, keep))
+
+    def delete_inputs(self):
+        with self.con:
+            self.con.execute("DELETE FROM input_history")
 
     # -- search ------------------------------------------------------------
     def search(self, text: str, limit: int = 20):
