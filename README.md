@@ -251,8 +251,8 @@ amoeba backup                               # one-file copy of the whole databas
   would apply to every chat there (`--include-chat-memories` sends them anyway). Create an
   API key in Open WebUI under *Settings > Account*; amoeba asks for it, or reads
   `AMOEBA_OPENWEBUI_KEY`. (`--key` works too, but leaves the key in your shell history.)
-- **JSONL** is the generic format most other tools can read. Images become `image_url`
-  parts with data URLs.
+- **JSONL** is amoeba's own complete format, built on the OpenAI chat format that most
+  tools read. See [The JSONL format](#the-jsonl-format) below.
 - **Markdown is safe to open in any viewer.** Imported chats and model replies can contain
   anything, so the export can't run HTML, load images by itself or hold `javascript:`
   links: raw HTML shows as text, images in messages become ordinary links (your own
@@ -270,6 +270,62 @@ amoeba backup                               # one-file copy of the whole databas
   asking, for scripts. amoeba never writes through a symbolic link: if the output (or a
   Markdown folder) is one, it stops instead. Files are written in full under a temporary
   name and then moved into place, so a failed export leaves the old file as it was.
+
+### The JSONL format
+
+One chat per line, as a JSON object (format `amoeba-chat/1`). `messages` is plain OpenAI
+chat format, so it can be sent as it is to llama-server, OpenAI, Ollama and most other
+tools. Everything that format has no room for is in `message_meta`: one entry per message,
+in the same order. It's kept apart because some APIs reject unknown fields inside messages.
+
+```json
+{"format": "amoeba-chat/1", "id": "<uuid>", "title": "Trip planning",
+ "created_at": "2026-12-10T15:30:00+01:00", "updated_at": "2026-12-10T16:02:11+01:00",
+ "summary": "<text, or null>", "summary_covers_messages": 12,
+ "messages": [
+   {"role": "system", "content": "Be brief."},
+   {"role": "user", "content": [
+     {"type": "text", "text": "[Attached file: notes.txt]\n```\n...\n```"},
+     {"type": "text", "text": "What do you think?"},
+     {"type": "image_url", "image_url": {"url": "data:image/png;base64,..."}}]},
+   {"role": "assistant", "content": "Looks good."}],
+ "message_meta": [
+   {},
+   {"id": "<uuid>", "created_at": "...",
+    "attachments": [{"part": 0, "kind": "text", "name": "notes.txt", "mime": "text/plain"},
+                    {"part": 2, "kind": "image", "name": "photo.png", "mime": "image/png"}]},
+   {"id": "<uuid>", "created_at": "...", "model": "gemma-3", "reasoning": "...",
+    "finish_reason": "stop", "usage": {...}, "timings": {...}}]}
+```
+
+- **Messages** are `system` (the chat's own system prompt, if it has one; its meta entry
+  is `{}`), `user` and `assistant`. `content` is a string, or a list of parts when the
+  message has attachments.
+- **Attachments** are parts: each text file as a text part (shown to the model as
+  `[Attached file: name]` and a code block), then the message itself, then images as
+  data URLs. `attachments` in the meta lists which part is which file. The one part not
+  listed is the message text. An image that is no longer available is a text part saying
+  so, marked `"available": false`.
+- **Meta fields** are all optional except `id` and `created_at`: `model` and `reasoning`
+  for replies, plus what the server reported (`finish_reason`, `usage`, `timings`) and
+  `interrupted` if you stopped the reply.
+- **Summary:** `summary` is the compaction summary, covering the first
+  `summary_covers_messages` messages (not counting the system prompt).
+- **Dates** are ISO 8601 with the time zone. Each chat is exactly one line, even for
+  readers that split on Unicode line separators.
+
+Converting it takes a few lines. For example, every chat as a plain transcript:
+
+```python
+import json
+for line in open("amoeba-chats.jsonl"):
+    chat = json.loads(line)
+    print("#", chat["title"])
+    for m in chat["messages"]:
+        text = m["content"] if isinstance(m["content"], str) else "\n\n".join(
+            p["text"] for p in m["content"] if p["type"] == "text")
+        print(f"{m['role']}: {text}\n")
+```
 
 ## Where things are stored
 

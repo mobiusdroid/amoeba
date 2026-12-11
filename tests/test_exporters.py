@@ -52,7 +52,7 @@ def test_jsonl_includes_every_image(db, tmp_path):
             for p in m["content"] if p["type"] == "image_url"]
     assert len(urls) == 3
     assert base64.b64decode(urls[0].split(",", 1)[1]) == PNG
-    assert "[Attached file: notes.txt]" in msgs[-2]["content"]
+    assert msgs[-2]["content"][0]["text"].startswith("[Attached file: notes.txt]")
     assert json.loads(lines[1])["messages"] == []
     assert chat_id
 

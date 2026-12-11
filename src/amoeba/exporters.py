@@ -13,7 +13,7 @@ from datetime import datetime
 from pathlib import Path
 
 from amoeba import openwebui
-from amoeba.context import message_payload
+from amoeba.attachments import data_url, render_text
 from amoeba.db import DB, load_meta
 from amoeba.private import open_dir, open_private, refuse_link, write_private
 
@@ -176,22 +176,89 @@ def export_openwebui(db: DB, ids: list[int], out: Path):
     write_private(out, json.dumps(data, ensure_ascii=False))
 
 
+# -- JSONL: amoeba's own format ---------------------------------------------------------------
+#
+# One chat per line. "messages" is plain OpenAI chat format (what llama-server, OpenAI, Ollama
+# and most tools take): text files as their own text parts, images as data-URL image parts.
+# What that format has no room for is in "message_meta", one entry per message in the same
+# order: kept apart because some APIs reject unknown fields inside messages. The README
+# documents the format.
+
+JSONL_FORMAT = "amoeba-chat/1"
+_KEPT_META = ("finish_reason", "interrupted", "usage", "timings")   # from a reply's meta
+
+
+def _jsonl_message(m, atts) -> tuple[dict, dict]:
+    """(OpenAI message, its message_meta entry) for one stored message."""
+    meta: dict = {"id": m["uuid"], "created_at": _iso(m["created_at"])}
+    if m["model"]:
+        meta["model"] = m["model"]
+    if m["reasoning"]:
+        meta["reasoning"] = m["reasoning"]
+    extra = load_meta(m)
+    meta.update({k: extra[k] for k in _KEPT_META if extra.get(k)})
+    if not atts:
+        return {"role": m["role"], "content": m["content"]}, meta
+    texts, images, described = [], [], []
+    for a in atts:
+        about = {"kind": a["kind"], "name": a["name"] or "", "mime": a["mime"] or ""}
+        if a["kind"] == "image" and a["data"]:
+            images.append(({"type": "image_url", "image_url": {"url": data_url(a["mime"], a["data"])}},
+                           about))
+        elif a["kind"] == "image":
+            about["available"] = False
+            texts.append(({"type": "text", "text": f"[An image ({a['name']}) was attached here"
+                           " but is no longer available]"}, about))
+        else:
+            texts.append(({"type": "text", "text": render_text(a["name"], a["text"] or "")}, about))
+    # Attached text first, then the message, then images: the order the model is sent them.
+    parts = [*texts, ({"type": "text", "text": m["content"]}, None), *images]
+    for i, (_, about) in enumerate(parts):
+        if about is not None:
+            described.append({"part": i, **about})
+    meta["attachments"] = described
+    return {"role": m["role"], "content": [part for part, _ in parts]}, meta
+
+
+def jsonl_chat(db: DB, chat_id: int) -> dict:
+    chat = db.get_chat(chat_id)
+    atts = db.attachments_for_chat(chat_id)
+    stored = db.messages(chat_id)
+    messages, meta = [], []
+    if chat["system_prompt"]:
+        messages.append({"role": "system", "content": chat["system_prompt"]})
+        meta.append({})
+    for m in stored:
+        msg, about = _jsonl_message(m, atts.get(m["id"], []))
+        messages.append(msg)
+        meta.append(about)
+    return {
+        "format": JSONL_FORMAT,
+        "id": chat["uuid"], "title": chat["title"],
+        "created_at": _iso(chat["created_at"]), "updated_at": _iso(chat["updated_at"]),
+        "summary": chat["summary"],
+        "summary_covers_messages": sum(1 for m in stored
+                                       if m["id"] <= (chat["summary_upto_id"] or 0)),
+        "messages": messages,
+        "message_meta": meta,
+    }
+
+
+# Characters some line readers (Python's str.splitlines, for one) treat as line breaks, which
+# json.dumps(ensure_ascii=False) leaves as they are: escaped, each chat is exactly one line.
+_LINE_BREAKS = {"\x85": "\\u0085", "\u2028": "\\u2028", "\u2029": "\\u2029"}
+_LINE_BREAK = re.compile("[\x85\u2028\u2029]")
+
+
+def jsonl_line(record: dict) -> str:
+    text = json.dumps(record, ensure_ascii=False)
+    return _LINE_BREAK.sub(lambda m: _LINE_BREAKS[m.group()], text) + "\n"
+
+
 def export_jsonl(db: DB, ids: list[int], out: Path):
     with open_private(out) as fp:
         for chat_id in ids:
-            chat = db.get_chat(chat_id)
-            atts = db.attachments_for_chat(chat_id)
-            messages = []
-            if chat["system_prompt"]:
-                messages.append({"role": "system", "content": chat["system_prompt"]})
-            messages += [message_payload(m, atts.get(m["id"], [])) for m in db.messages(chat_id)]
-            fp.write(json.dumps({
-                "id": chat["uuid"], "title": chat["title"],
-                "created_at": _iso(chat["created_at"]), "updated_at": _iso(chat["updated_at"]),
-                "summary": chat["summary"], "summary_covers_messages": sum(
-                    1 for m in db.messages(chat_id) if m["id"] <= (chat["summary_upto_id"] or 0)),
-                "messages": messages,
-            }, ensure_ascii=False) + "\n")
+            fp.write(jsonl_line(jsonl_chat(db, chat_id)))
 
 
 def _stem(db: DB, chat_id: int) -> str:
