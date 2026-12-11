@@ -164,6 +164,54 @@ def cmd_import(args, cfg) -> int:
     return 0
 
 
+def cmd_import_chats(args, cfg) -> int:
+    """amoeba import chats FILE: amoeba's JSONL, or OpenAI-format chats from other tools."""
+    from amoeba import importers
+    from amoeba.repl import ask_yes
+    path = Path(args.file).expanduser()
+    try:
+        chats, problems = importers.read_chats(path)
+    except (OSError, importers.Unreadable) as e:
+        print(f"cannot read {safe(str(path))}: {safe(str(e))}", file=sys.stderr)
+        return 1
+    for problem in problems[:10]:
+        print(f"  ! {safe(problem)}", file=sys.stderr)
+    if len(problems) > 10:
+        print(f"  ! ... and {len(problems) - 10} more lines skipped", file=sys.stderr)
+    if args.match:
+        chats = [c for c in chats if args.match.lower() in c.title.lower()]
+    if args.list or args.select:
+        for i, c in enumerate(chats, 1):
+            print(f"{i:>3}. {safe(c.title)}  ({len(c.messages)} messages)")
+        if args.list:
+            return 0
+        chats = [chats[i] for i in _parse_selection(
+            input("Import which chats? (e.g. 1,3-5 or all) "), len(chats))]
+
+    db = DB(cfg.db_path)
+    # The file names chats by id, so it may name any chat you have (whether or not it came
+    # from this file): replacing asks first, listing what would be replaced.
+    if args.update:
+        replace = importers.already_present(db, chats)
+        if replace:
+            print(f"--update would replace the messages of {len(replace)} existing chat(s):")
+            for row, c in replace:
+                print(f"  #{row['id']:<4} {safe(row['title'] or '(untitled)')}"
+                      f"  <- {safe(c.title)}")
+            if not ask_yes("Replace them? [y/N] ", default=False):
+                print("nothing imported")
+                return 1
+    stats = importers.import_chats(db, chats, update=args.update)
+    print(f"chats: {stats['imported']} imported, {stats['updated']} updated, "
+          f"{stats['skipped']} already present"
+          + ("" if args.update else " (use --update to re-import)")
+          + f", {stats['empty']} empty"
+          + (f", {len(problems)} lines skipped as unreadable" if problems else ""))
+    for note, n in sorted(stats["notes"].items()):
+        print(f"  {n} {safe(note)}")
+    return 1 if problems and not (stats["imported"] or stats["updated"]) else 0
+
+
 def _may_write(paths: list[Path], force: bool) -> bool:
     """Whether an export or backup may go ahead: never through a symbolic link, and only
     replacing existing files after a yes (or with --force)."""
@@ -256,8 +304,17 @@ def main(argv: list[str] | None = None) -> int:
     s = sub.add_parser("search", help="full-text search across all chats")
     s.add_argument("words", nargs="+")
 
-    s = sub.add_parser("import", help="import chats and memories from Open WebUI")
-    s.add_argument("source", choices=["openwebui"])
+    s = sub.add_parser("import", help="import chats (amoeba JSONL) or Open WebUI data")
+    imp = s.add_subparsers(dest="source", metavar="what", required=True)
+    c = imp.add_parser("chats", help="chats from a JSONL file: amoeba's own export, or any"
+                       " file with one OpenAI-format chat per line")
+    c.add_argument("file", help="the .jsonl file")
+    c.add_argument("--match", help="only chats whose title contains this text")
+    c.add_argument("--select", action="store_true", help="pick chats interactively")
+    c.add_argument("--list", action="store_true", help="list chats that would be imported and stop")
+    c.add_argument("--update", action="store_true",
+                   help="replace chats that are already here (same id) after asking")
+    s = imp.add_parser("openwebui", help="chats and memories from Open WebUI")
     s.add_argument("file", nargs="?", help="export JSON (default: read Open WebUI's webui.db directly)")
     s.add_argument("--db", help="path to Open WebUI's webui.db (auto-detected if omitted; a named database's memories are shown and confirmed before import)")
     s.add_argument("--uploads", help="Open WebUI uploads dir for attachments (auto-detected)")
@@ -303,7 +360,7 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{'created' if created else 'config file:'} {cfg.path}")
         return 0
     if args.cmd == "import":
-        return cmd_import(args, cfg)
+        return cmd_import_chats(args, cfg) if args.source == "chats" else cmd_import(args, cfg)
     if args.cmd == "export":
         return cmd_export(args, cfg)
     if args.cmd == "backup":

@@ -174,6 +174,37 @@ Summaries that Open WebUI's compact feature wrote are imported along with the ch
   llama-server runs the vision encoder on the CPU (`--no-mmproj-offload`), and every image in
   the prompt is read again whenever the server's cache is lost. Exports always include all images.
 
+## Importing chats
+
+`amoeba import chats` reads a JSONL file: amoeba's own export (see
+[The JSONL format](#the-jsonl-format)), or any file with one OpenAI-format chat per line,
+like `{"messages": [{"role": "user", "content": "..."}, ...]}`. To bring in chats from
+another app, convert its export to that shape first.
+
+```bash
+amoeba import chats amoeba-chats.jsonl            # everything in the file
+amoeba import chats chats.jsonl --list            # show what would be imported
+amoeba import chats chats.jsonl --select          # pick chats by number
+amoeba import chats chats.jsonl --match "ohio"    # only matching titles
+amoeba import chats chats.jsonl --update          # replace chats already here (asks first)
+```
+
+- **Round trip:** a chat exported by amoeba comes back exactly as it was: messages,
+  attachments, images, timestamps, models, reasoning and the summary.
+- **Safe to run again:** a chat whose `id` is already in your database is skipped.
+  Chats without an `id` get one computed from their messages, so the same file never
+  adds them twice. `--update` replaces chats that are already here, keeping their number
+  and chat-only memories. It lists them and asks first: the file names chats by id, so it
+  could name any of yours.
+- **The file is treated as someone else's.** It never adds a summary to a chat you
+  already have. Images must be embedded as `data:` URLs; links are never downloaded, so
+  a file can't make amoeba contact a server. They're kept as placeholders. Lines that
+  can't be read are listed and skipped, and the rest is imported.
+- **What amoeba has no place for is skipped, with a count:** `tool` messages, tool
+  calls, audio and other non-text, non-image parts, and system messages after the start
+  of a chat. A `system` or `developer` message at the start becomes the chat's system
+  prompt.
+
 ## Importing from Open WebUI
 
 amoeba can read Open WebUI's export file, or Open WebUI's database directly (read-only).
@@ -314,7 +345,8 @@ in the same order. It's kept apart because some APIs reject unknown fields insid
 - **Dates** are ISO 8601 with the time zone. Each chat is exactly one line, even for
   readers that split on Unicode line separators.
 
-Converting it takes a few lines. For example, every chat as a plain transcript:
+`amoeba import chats` reads it back (see [Importing chats](#importing-chats)). Converting
+it takes a few lines. For example, every chat as a plain transcript:
 
 ```python
 import json

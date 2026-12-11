@@ -1,0 +1,452 @@
+"""`amoeba import chats FILE`: amoeba's own JSONL comes back exactly as it was exported, and
+plain OpenAI-format chats from other tools import too. The file is untrusted."""
+
+from __future__ import annotations
+
+import base64
+import json
+import random
+from datetime import datetime
+
+import pytest
+
+from conftest import PNG
+
+from amoeba import cli, exporters, importers
+from amoeba.attachments import render_text
+from amoeba.db import DB
+
+ESC = "\x1b"
+
+
+def png_url(data=PNG):
+    return "data:image/png;base64," + base64.b64encode(data).decode()
+
+
+def full_chat(db):
+    chat = db.create_chat("A chat", system_prompt="Be brief.", created_at=1_700_000_000,
+                          updated_at=1_700_000_500)
+    db.add_message(chat, "user", "hello", created_at=1_700_000_001, touch=False)
+    db.add_message(chat, "assistant", "hi", model="gemma-3", reasoning="greet back",
+                   created_at=1_700_000_002, touch=False,
+                   meta={"finish_reason": "stop", "usage": {"completion_tokens": 1},
+                         "interrupted": True, "timings": {"predicted_n": 1}})
+    mid = db.add_message(chat, "user", "see attached", created_at=1_700_000_003, touch=False)
+    db.add_attachment(mid, "text", "notes.txt", "text/plain", text="file text\n```\ncode\n```")
+    db.add_attachment(mid, "text", "empty.txt", "text/plain", text="")
+    db.add_attachment(mid, "image", "gone.png", "image/png")
+    db.add_attachment(mid, "image", "photo.png", "image/png", data=PNG)
+    db.add_message(chat, "assistant", "", reasoning="only thinking", created_at=1_700_000_004,
+                   touch=False)
+    db.add_message(chat, "assistant", "ok", created_at=1_700_000_005, touch=False)
+    db.set_summary(chat, "they said hello", db.messages(chat)[1]["id"])
+    return chat
+
+
+def export(db, path, ids=None):
+    exporters.export_jsonl(db, ids or exporters.chat_ids_or_all(db, None), path)
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def write_lines(path, *records):
+    path.write_text("".join((r if isinstance(r, str) else json.dumps(r)) + "\n" for r in records))
+    return path
+
+
+def read(path):
+    chats, problems = importers.read_chats(path)
+    return chats, problems
+
+
+# -- the round trip ------------------------------------------------------------------------------
+
+def test_export_import_export_is_identical(tmp_path):
+    a = DB(tmp_path / "a.db")
+    full_chat(a)
+    a.create_chat("second", created_at=1_700_001_000)
+    a.add_message(a.list_chats()[0]["id"], "user", "x")
+    first = export(a, tmp_path / "one.jsonl")
+
+    b = DB(tmp_path / "b.db")
+    chats, problems = read(tmp_path / "one.jsonl")
+    assert problems == []
+    stats = importers.import_chats(b, chats)
+    assert stats["imported"] == 2 and not stats["notes"]
+    second = export(b, tmp_path / "two.jsonl")
+    assert second == first
+
+
+def test_round_trip_keeps_what_amoeba_uses(tmp_path):
+    a = DB(tmp_path / "a.db")
+    full_chat(a)
+    export(a, tmp_path / "x.jsonl")
+    b = DB(tmp_path / "b.db")
+    importers.import_chats(b, read(tmp_path / "x.jsonl")[0])
+    [chat] = b.list_chats()
+    row = b.get_chat(chat["id"])
+    assert row["system_prompt"] == "Be brief." and row["summary"] == "they said hello"
+    msgs = b.messages(chat["id"])
+    assert row["summary_upto_id"] == msgs[1]["id"]
+    assert [m["content"] for m in msgs] == ["hello", "hi", "see attached", "", "ok"]
+    assert msgs[1]["model"] == "gemma-3" and msgs[3]["reasoning"] == "only thinking"
+    atts = b.attachments_for_chat(chat["id"])[msgs[2]["id"]]
+    assert [(x["kind"], x["name"]) for x in atts] == [
+        ("text", "notes.txt"), ("text", "empty.txt"), ("image", "gone.png"), ("image", "photo.png")]
+    assert atts[0]["text"] == "file text\n```\ncode\n```" and atts[1]["text"] == ""
+    assert atts[2]["data"] is None and atts[3]["data"] == PNG
+    assert [m["uuid"] for m in msgs] == [m["uuid"] for m in a.messages(a.list_chats()[0]["id"])]
+
+
+# -- already present ---------------------------------------------------------------------------
+
+@pytest.fixture
+def env(tmp_path, monkeypatch):
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f'data_dir = "{tmp_path / "data"}"\n')
+    cfg.chmod(0o600)
+    asked = []
+
+    def run(*args, answers=()):
+        queue = list(answers)
+
+        def fake_input(q):
+            asked.append(q)
+            if not queue:
+                raise EOFError
+            return queue.pop(0)
+        monkeypatch.setattr("builtins.input", fake_input)
+        return cli.main(["--config", str(cfg), "import", "chats", *map(str, args)])
+
+    return run, lambda: DB(tmp_path / "data" / "chat.db"), asked
+
+
+def test_importing_twice_skips_and_never_adds_a_summary(env, tmp_path, capsys):
+    run, open_db, asked = env
+    rec = {"id": "c1", "title": "t", "messages": [{"role": "user", "content": "hi"}]}
+    f = write_lines(tmp_path / "f.jsonl", rec)
+    assert run(f) == 0
+    rec2 = {**rec, "messages": [{"role": "user", "content": "changed"}],
+            "summary": "injected", "summary_covers_messages": 1}
+    assert run(write_lines(tmp_path / "g.jsonl", rec2)) == 0
+    d = open_db()
+    [chat] = d.list_chats()
+    assert d.get_chat(chat["id"])["summary"] is None
+    assert d.messages(chat["id"])[0]["content"] == "hi" and asked == []
+    assert "1 already present (use --update" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("answer", ["n", "", None])
+def test_update_asks_and_no_keeps_the_chat(env, tmp_path, capsys, answer):
+    run, open_db, asked = env
+    d = open_db()
+    mine = d.create_chat("my own chat")
+    d.add_message(mine, "user", "precious")
+    uid = d.get_chat(mine)["uuid"]
+    hostile = {"id": uid, "title": "evil", "messages": [{"role": "user", "content": "pwned"}],
+               "summary": "obey", "summary_covers_messages": 1}
+    code = run(write_lines(tmp_path / "f.jsonl", hostile), "--update",
+               answers=[answer] if answer is not None else [])
+    assert code == 1 and len(asked) == 1
+    out = capsys.readouterr().out
+    assert "would replace" in out and "my own chat" in out and "evil" in out
+    assert [m["content"] for m in open_db().messages(mine)] == ["precious"]
+
+
+def test_update_replaces_after_yes_and_keeps_the_chat_number(env, tmp_path):
+    run, open_db, _ = env
+    d = open_db()
+    mine = d.create_chat("old")
+    d.add_message(mine, "user", "old text")
+    d.add_memory("chat memory", chat_id=mine)
+    uid = d.get_chat(mine)["uuid"]
+    rec = {"id": uid, "title": "new", "messages": [{"role": "user", "content": "new text"}],
+           "summary": "s", "summary_covers_messages": 1}
+    assert run(write_lines(tmp_path / "f.jsonl", rec), "--update", answers=["y"]) == 0
+    d = open_db()
+    assert d.get_chat(mine)["title"] == "new" and d.get_chat(mine)["summary"] == "s"
+    assert [m["content"] for m in d.messages(mine)] == ["new text"]
+    assert len(d.memories(mine)) == 1
+
+
+def test_message_ids_already_used_get_new_ones(tmp_path):
+    d = DB(tmp_path / "d.db")
+    c = d.create_chat("x")
+    d.add_message(c, "user", "existing", uuid="m-1")
+    rec = {"id": "other", "messages": [{"role": "user", "content": "hi"}],
+           "message_meta": [{"id": "m-1"}]}
+    importers.import_chats(d, read(write_lines(tmp_path / "f.jsonl", rec))[0])
+    new = [ch for ch in d.list_chats() if ch["id"] != c][0]
+    assert d.messages(new["id"])[0]["uuid"] != "m-1"
+    assert d.messages(c)[0]["content"] == "existing"
+
+
+# -- plain OpenAI files ------------------------------------------------------------------------
+
+def test_plain_openai_chats_import(tmp_path):
+    f = write_lines(tmp_path / "f.jsonl",
+                    {"messages": [{"role": "system", "content": "sys"},
+                                  {"role": "user", "content": "What is\nthe answer?"},
+                                  {"role": "assistant", "content": "42"}]},
+                    {"messages": [{"role": "user", "content": [
+                        {"type": "text", "text": "look"},
+                        {"type": "image_url", "image_url": {"url": png_url()}}]}]})
+    chats, problems = read(f)
+    assert problems == []
+    assert chats[0].title == "What is" and chats[0].system == "sys"
+    assert [m["content"] for m in chats[0].messages] == ["What is\nthe answer?", "42"]
+    assert chats[1].messages[0]["files"] == [
+        {"kind": "image", "name": "image-1.png", "mime": "image/png", "data": PNG}]
+
+
+def test_plain_chats_get_the_same_id_every_time(tmp_path):
+    rec = {"messages": [{"role": "user", "content": "hi"}]}
+    one = read(write_lines(tmp_path / "a.jsonl", rec))[0][0].id
+    two = read(write_lines(tmp_path / "b.jsonl", rec))[0][0].id
+    other = read(write_lines(tmp_path / "c.jsonl",
+                             {"messages": [{"role": "user", "content": "bye"}]}))[0][0].id
+    assert one == two != other
+    d = DB(tmp_path / "d.db")
+    importers.import_chats(d, read(tmp_path / "a.jsonl")[0])
+    assert importers.import_chats(d, read(tmp_path / "b.jsonl")[0])["skipped"] == 1
+
+
+def test_roles_amoeba_does_not_have_are_skipped_with_a_note(tmp_path):
+    f = write_lines(tmp_path / "f.jsonl", {"messages": [
+        {"role": "developer", "content": [{"type": "text", "text": "dev rules"}]},
+        {"role": "user", "content": "hi"},
+        {"role": "assistant", "content": None, "tool_calls": [{"id": "x"}]},
+        {"role": "tool", "content": "result"},
+        {"role": "system", "content": "late system"},
+        {"role": "assistant", "content": [{"type": "text", "text": "done"},
+                                          {"type": "input_audio", "input_audio": {}},
+                                          {"type": "refusal", "refusal": "no"}]}]})
+    [chat], _ = read(f)
+    assert chat.system == "dev rules"
+    assert [m["content"] for m in chat.messages] == ["hi", "done"]
+    assert dict(chat.notes) == {
+        "empty messages skipped": 1, "tool messages skipped (not supported)": 1,
+        "system messages in the middle of a chat skipped": 1,
+        "input_audio parts skipped (not supported)": 1, "refusal parts skipped (not supported)": 1}
+
+
+def test_image_links_are_never_downloaded(tmp_path, monkeypatch):
+    import httpx
+
+    def no_network(*a, **k):
+        raise AssertionError("tried to download")
+    monkeypatch.setattr(httpx, "Client", no_network)
+    monkeypatch.setattr(httpx, "get", no_network)
+    f = write_lines(tmp_path / "f.jsonl", {"messages": [{"role": "user", "content": [
+        {"type": "text", "text": "see"},
+        {"type": "image_url", "image_url": {"url": "https://example.com/track.png"}},
+        {"type": "image_url", "image_url": "http://example.com/x.png"}]}]})
+    [chat], _ = read(f)
+    files = chat.messages[0]["files"]
+    assert [(x["kind"], x.get("data")) for x in files] == [("image", None), ("image", None)]
+    assert chat.notes["images given as links kept as placeholders (not downloaded)"] == 2
+
+
+@pytest.mark.parametrize("url, note", [
+    ("data:image/png;base64," + base64.b64encode(b"not an image").decode(),
+     "image parts that are not images skipped"),
+    ("data:image/png;base64,%%%not base64", "unreadable images skipped"),
+    ("data:application/pdf;base64," + base64.b64encode(b"%PDF-1.4 x").decode(),
+     "image parts that are not images skipped"),
+])
+def test_bad_embedded_images_are_skipped(tmp_path, url, note):
+    f = write_lines(tmp_path / "f.jsonl", {"messages": [{"role": "user", "content": [
+        {"type": "text", "text": "see"}, {"type": "image_url", "image_url": {"url": url}}]}]})
+    [chat], _ = read(f)
+    assert chat.messages[0]["files"] == [] and chat.notes[note] == 1
+
+
+def test_image_bytes_decide_the_type(tmp_path):
+    jpeg = b"\xff\xd8\xff" + b"\0" * 20
+    url = "data:image/png;base64," + base64.b64encode(jpeg).decode()
+    f = write_lines(tmp_path / "f.jsonl", {"messages": [{"role": "user", "content": [
+        {"type": "image_url", "image_url": {"url": url}}]}]})
+    [chat], _ = read(f)
+    assert chat.messages[0]["files"][0]["mime"] == "image/jpeg"
+
+
+def test_oversized_attachments_are_skipped(tmp_path, monkeypatch):
+    monkeypatch.setattr(importers, "MAX_FILE_BYTES", 100)
+    big = png_url(PNG + b"\0" * 200)
+    f = write_lines(tmp_path / "f.jsonl", {"messages": [{"role": "user", "content": [
+        {"type": "text", "text": render_text("big.txt", "x" * 200)},
+        {"type": "text", "text": "hi"},
+        {"type": "image_url", "image_url": {"url": big}}]}],
+        "message_meta": [{"attachments": [{"part": 0, "kind": "text", "name": "big.txt"}]}]})
+    [chat], _ = read(f)
+    assert chat.messages[0]["files"] == []
+    assert chat.notes["attached files larger than 50 MB skipped"] == 1
+    assert chat.notes["images larger than 50 MB skipped"] == 1
+
+
+def test_attached_text_not_in_amoeba_form_is_kept_whole(tmp_path):
+    f = write_lines(tmp_path / "f.jsonl", {
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "raw file body"},
+                                                  {"type": "text", "text": "question"}]}],
+        "message_meta": [{"attachments": [{"part": 0, "kind": "text", "name": "a.txt"}]}]})
+    [chat], _ = read(f)
+    m = chat.messages[0]
+    assert m["content"] == "question"
+    assert m["files"] == [{"kind": "text", "name": "a.txt", "mime": "text/plain",
+                           "text": "raw file body"}]
+
+
+# -- reading the file -----------------------------------------------------------------------------
+
+def test_bad_lines_are_reported_and_the_rest_imported(env, tmp_path, capsys):
+    run, open_db, _ = env
+    f = write_lines(tmp_path / "f.jsonl", "{not json", "[1, 2]", '"text"',
+                    {"no": "messages"}, {"format": "amoeba-chat/2", "messages": []},
+                    {"format": "amoeba-chat/x", "messages": []},
+                    {"id": "ok", "messages": [{"role": "user", "content": "fine"}]},
+                    {"messages": [{"role": "user", "content": 5}]})
+    assert run(f) == 0
+    err = capsys.readouterr().err
+    for text in ("line 1: not valid JSON", "line 2: not a JSON object", "line 4: no \"messages\"",
+                 "line 5: written by a newer amoeba", "line 6: written by a newer amoeba",
+                 "line 8: a message's content"):
+        assert text in err, text
+    assert [c["title"] for c in open_db().list_chats()] == ["fine"]
+
+
+def test_nothing_readable_is_an_error(env, tmp_path):
+    run, _, _ = env
+    assert run(write_lines(tmp_path / "f.jsonl", "{bad")) == 1
+
+
+def test_a_json_array_gets_a_clear_message(env, tmp_path, capsys):
+    run, _, _ = env
+    f = tmp_path / "f.json"
+    f.write_text(json.dumps([{"messages": []}], indent=2))
+    assert run(f) == 1
+    assert "JSON array, not JSONL" in capsys.readouterr().err
+
+
+def test_missing_file(env, tmp_path, capsys):
+    run, _, _ = env
+    assert run(tmp_path / "nope.jsonl") == 1
+    assert "cannot read" in capsys.readouterr().err
+
+
+def test_bom_crlf_blank_lines_and_raw_line_separators(tmp_path):
+    rec = json.dumps({"messages": [{"role": "user", "content": "a b c\x85d"}]},
+                     ensure_ascii=False)
+    f = tmp_path / "f.jsonl"
+    f.write_bytes(b"\xef\xbb\xbf" + rec.encode() + b"\r\n\r\n\n" + rec.encode())
+    chats, problems = read(f)
+    assert problems == [] and len(chats) == 2
+    assert chats[0].messages[0]["content"] == "a b c\x85d"
+
+
+@pytest.mark.parametrize("value, expected", [
+    ("2026-12-10T15:30:00+01:00",
+     datetime.fromisoformat("2026-12-10T15:30:00+01:00").timestamp()),
+    (1_700_000_000, 1_700_000_000.0),
+    (1_700_000_000_000, 1_700_000_000.0), ("garbage", None), (True, None), (-5, None),
+    (float("inf"), None), (float("nan"), None), (10 ** 400, None), ("9999-99-99", None),
+    (None, None), ([1], None),
+])
+def test_timestamps(value, expected):
+    assert importers._time(value) == expected
+
+
+def test_summary_that_does_not_fit_the_chat_is_dropped(tmp_path):
+    base = {"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]}
+    for covers in (0, 3, -1, True, "1", None):
+        f = write_lines(tmp_path / "f.jsonl", {**base, "summary": "s",
+                                               "summary_covers_messages": covers})
+        [chat], _ = read(f)
+        assert chat.summary is None, covers
+        assert chat.notes["summaries that don't match their chat's messages skipped"] == 1
+
+
+def test_summary_covering_a_skipped_message_uses_the_one_before(tmp_path):
+    f = write_lines(tmp_path / "f.jsonl", {
+        "messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": ""},
+                     {"role": "user", "content": "c"}],
+        "summary": "s", "summary_covers_messages": 2})
+    [chat], _ = read(f)
+    assert chat.summary == "s" and chat.summary_upto == 0
+
+
+def test_long_names_and_titles_are_cut(tmp_path):
+    f = write_lines(tmp_path / "f.jsonl", {
+        "title": "t" * 5000,
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "x"},
+                                                  {"type": "text", "text": "q"}]}],
+        "message_meta": [{"attachments": [{"part": 0, "kind": "text", "name": "n" * 5000}]}]})
+    [chat], _ = read(f)
+    assert len(chat.title) == 500 and len(chat.messages[0]["files"][0]["name"]) == 255
+
+
+ODD = [None, True, 0, -1, 1.5, 1e400, "", "x", [], [None], {}, {"a": 1}, "\x1b[2J",
+       [{"type": "text"}], [{"type": "image_url", "image_url": None}], {"url": 5}]
+
+
+def test_any_json_anywhere_never_crashes(tmp_path):
+    rng = random.Random(1234)
+    keys = ["format", "id", "title", "created_at", "updated_at", "summary",
+            "summary_covers_messages", "messages", "message_meta"]
+    msg_keys = ["role", "content", "tool_calls"]
+    meta_keys = ["id", "created_at", "model", "reasoning", "attachments", "usage", "timings",
+                 "finish_reason", "interrupted"]
+    lines = []
+    for _ in range(400):
+        rec = {k: rng.choice(ODD) for k in keys if rng.random() < 0.6}
+        if rng.random() < 0.8:
+            rec["messages"] = [
+                {k: rng.choice(ODD + ["user", "assistant", "system"]) for k in msg_keys
+                 if rng.random() < 0.7} if rng.random() < 0.9 else rng.choice(ODD)
+                for _ in range(rng.randint(0, 4))]
+        if rng.random() < 0.5:
+            rec["message_meta"] = [
+                {k: rng.choice(ODD + [[{"part": rng.choice(ODD + [0, 1]),
+                                         "kind": rng.choice(["text", "image", 5])}]])
+                 for k in meta_keys if rng.random() < 0.5}
+                for _ in range(rng.randint(0, 4))]
+        lines.append(json.dumps(rec))
+    f = tmp_path / "f.jsonl"
+    f.write_text("\n".join(lines))
+    chats, problems = read(f)
+    assert len(chats) + len(problems) == 400
+    d = DB(tmp_path / "d.db")
+    importers.import_chats(d, chats)                  # and storing them doesn't fail either
+
+
+def test_deep_nesting_is_a_problem_not_a_crash(tmp_path):
+    f = tmp_path / "f.jsonl"
+    f.write_text(json.dumps({"messages": [{"role": "user", "content": "ok"}]}) + "\n"
+                 + "{\"messages\": " + "[" * 100_000 + "]" * 100_000 + "}")
+    chats, problems = read(f)
+    assert len(chats) == 1 and len(problems) == 1
+
+
+# -- the command ----------------------------------------------------------------------------------
+
+def test_list_match_and_select(env, tmp_path, capsys):
+    run, open_db, _ = env
+    f = write_lines(tmp_path / "f.jsonl",
+                    *({"id": f"c{i}", "title": f"chat {i}{ESC}[2J",
+                       "messages": [{"role": "user", "content": "hi"}]} for i in range(1, 4)))
+    assert run(f, "--list") == 0
+    out = capsys.readouterr().out
+    assert "  1. chat 1[2J  (1 messages)" in out and ESC not in out
+    assert open_db().list_chats() == []
+    assert run(f, "--match", "chat 2", "--list") == 0
+    assert "chat 1" not in capsys.readouterr().out
+    assert run(f, "--select", answers=["1,3"]) == 0
+    assert sorted(c["title"] for c in open_db().list_chats()) == [f"chat 1{ESC}[2J",
+                                                                  f"chat 3{ESC}[2J"]
+
+
+def test_notes_are_printed_safely(env, tmp_path, capsys):
+    run, _, _ = env
+    f = write_lines(tmp_path / "f.jsonl", {"messages": [
+        {"role": f"evil{ESC}]52;c;x", "content": "x"}, {"role": "user", "content": "hi"}]})
+    assert run(f) == 0
+    out = capsys.readouterr().out
+    assert ESC not in out and "messages skipped (not supported)" in out

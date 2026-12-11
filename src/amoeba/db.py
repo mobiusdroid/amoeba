@@ -217,6 +217,9 @@ class DB:
     def get_chat(self, chat_id: int):
         return self.con.execute("SELECT * FROM chats WHERE id = ?", (chat_id,)).fetchone()
 
+    def find_chat_by_uuid(self, uuid: str):
+        return self.con.execute("SELECT * FROM chats WHERE uuid = ?", (uuid,)).fetchone()
+
     def find_chat_by_source(self, source: str, source_id: str):
         return self.con.execute(
             "SELECT * FROM chats WHERE source = ? AND source_id = ?", (source, source_id)
