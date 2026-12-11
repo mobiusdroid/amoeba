@@ -56,7 +56,8 @@ Typing
   Up / Down                  earlier inputs in this chat (last 1000 kept;
                              deleted with the chat)
   @path/to/file              attach a file inline (if it exists; ~ works);
-                             asks before sending, listing the full paths
+                             lists the full paths and sends only after y
+                             (Enter keeps the message in the prompt)
   //text                     send a message starting with '/'
   Ctrl+C                     stop a reply, clear the line, or cancel a
                              compaction you are waiting for
@@ -664,11 +665,12 @@ class Repl:
             print(red(f"! {safe(e)}"))
         if found:
             # Any "@path" naming an existing file attaches it, including in pasted text:
-            # show exactly which files would go out and let the user say no.
+            # show exactly which files would go out. Only a yes sends them: pasted text
+            # naming @~/.ssh/id_rsa must not go out with a press of Enter.
             print(dim("This message attaches:"))
             for full, a in found:
                 print(f"  {safe(str(full))}  " + dim(f"({a.describe()})"))
-            if not ask_yes("Send it with these files? [Y/n] "):
+            if not ask_yes("Send it with these files? [y/N] ", default=False):
                 self.next_default = typed or text
                 print(dim("not sent; your message is back in the prompt"))
                 return

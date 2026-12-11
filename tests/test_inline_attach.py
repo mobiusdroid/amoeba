@@ -58,13 +58,46 @@ def test_ask_yes_ctrl_c_or_d_means_no(monkeypatch, exc):
     assert ask_yes("? ") is False
 
 
-def test_declining_sends_nothing_and_restores_the_input(files, monkeypatch, capsys):
+@pytest.mark.parametrize("answer", ["n", "", "x", None])   # no, Enter, other, Ctrl+D
+def test_declining_sends_nothing_and_restores_the_input(files, monkeypatch, capsys, answer):
     from amoeba.repl import Repl
     r = Repl.__new__(Repl)                   # no prompt session, database or server needed
     r.pending, r.next_default = [], ""
     r.db = None                              # any attempt to save the message would fail
-    monkeypatch.setattr(builtins, "input", lambda q: "n")
+    asked = []
+
+    def fake_input(q):
+        asked.append(q)
+        if answer is None:
+            raise EOFError
+        return answer
+    monkeypatch.setattr(builtins, "input", fake_input)
     r.send("/x @notes.txt", typed="//x @notes.txt")
     assert r.next_default == "//x @notes.txt"
     out = capsys.readouterr().out
     assert str(files / "notes.txt") in out and "not sent" in out
+    assert len(asked) == 1 and "[y/N]" in asked[0]
+
+
+@pytest.mark.parametrize("answer", ["y", "yes", "Y"])
+def test_only_yes_sends_the_files(files, monkeypatch, answer):
+    from amoeba.repl import Repl
+    r = Repl.__new__(Repl)
+    r.pending, r.next_default, r.chat_id = [], "", 1
+    sent = []
+
+    class Stop(Exception):
+        pass
+
+    class FakeDB:                            # stop right where the message would be saved
+        def add_message(self, *a):
+            sent.append(a)
+            raise Stop
+
+    r.db = FakeDB()
+    r.client = type("C", (), {"vision": lambda self: True})()
+    asked = []
+    monkeypatch.setattr(builtins, "input", lambda q: asked.append(q) or answer)
+    with pytest.raises(Stop):
+        r.send("look @notes.txt")
+    assert len(sent) == 1 and "[y/N]" in asked[0]
