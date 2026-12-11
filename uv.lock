@@ -18,6 +18,7 @@ audit = [
     { name = "pip-audit" },
 ]
 dev = [
+    { name = "markdown-it-py" },
     { name = "pytest" },
 ]
 
@@ -31,7 +32,10 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 audit = [{ name = "pip-audit", specifier = ">=2.10.1" }]
-dev = [{ name = "pytest", specifier = ">=9.2.0" }]
+dev = [
+    { name = "markdown-it-py", specifier = ">=4.0.0" },
+    { name = "pytest", specifier = ">=9.2.0" },
+]
 
 [[package]]
 name = "anyio"

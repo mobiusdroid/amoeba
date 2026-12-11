@@ -6,6 +6,7 @@ import base64
 import io
 import mimetypes
 import os
+import re
 import shutil
 import subprocess
 from dataclasses import dataclass
@@ -119,7 +120,6 @@ def data_url(mime: str, data: bytes) -> str:
 
 def render_text(name: str, text: str) -> str:
     """How a text attachment is shown to the model (and inlined in exports)."""
-    fence = "```"
-    while fence in text:
-        fence += "`"
+    longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
+    fence = "`" * max(3, longest + 1)     # longer than any backtick run in the text
     return f"[Attached file: {name}]\n{fence}\n{text}\n{fence}"

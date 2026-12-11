@@ -247,6 +247,12 @@ amoeba backup                               # one-file copy of the whole databas
   `AMOEBA_OPENWEBUI_KEY`. (`--key` works too, but leaves the key in your shell history.)
 - **JSONL** is the generic format most other tools can read. Images become `image_url`
   parts with data URLs.
+- **Markdown is safe to open in any viewer.** Imported chats and model replies can contain
+  anything, so the export can't run HTML, load images by itself or hold `javascript:`
+  links: raw HTML shows as text, images in messages become ordinary links (your own
+  attached images still show), and links other than http(s), mailto and relative paths
+  show as text. Code blocks are rewritten with plain ``` fences at the left margin, with
+  their code exactly as written.
 - **backup** copies the SQLite database, which contains every chat, attachment and memory,
   and the input history.
 - **Where files go:** without `-o`, exports and backups are written to the current folder
