@@ -407,3 +407,91 @@ def test_update_from_a_named_db_asks(db_env, capsys, answer, replaced):
     d = open_db()
     assert d.messages(d.list_chats()[0]["id"])[0]["content"] == ("replaced" if replaced
                                                                  else "original")
+
+
+# -- a webui.db can hold any type in any column: loading it must not crash ------------------
+
+_CHAT_COLS = ("id", "title", "chat", "meta", "created_at", "updated_at", "current_message_id")
+_MSG_COLS = ("id", "chat_id", "parent_id", "role", "content", "data", "created_at", "model_id",
+             "files", "usage", "error", "output", "sources", "meta", "context_summary")
+_ODD = (None, 5, 2.5, b"\xff\x00", "", "not json", "[1, 2]", '"text"', "{}", "null", "1e400")
+
+
+def _table_db(path, chat_row, msg_rows):
+    import sqlite3
+    con = sqlite3.connect(path)
+    con.execute(f"CREATE TABLE chat ({', '.join(_CHAT_COLS)})")
+    con.execute(f"CREATE TABLE chat_message ({', '.join(_MSG_COLS)})")
+    con.execute(f"INSERT INTO chat VALUES ({', '.join('?' * len(_CHAT_COLS))})",
+                [chat_row[c] for c in _CHAT_COLS])
+    con.executemany(f"INSERT INTO chat_message VALUES ({', '.join('?' * len(_MSG_COLS))})",
+                    [[m[c] for c in _MSG_COLS] for m in msg_rows])
+    con.commit()
+    con.close()
+    return path
+
+
+def _good_chat_row():
+    return {"id": "c1", "title": "t", "chat": "{}", "meta": "{}", "created_at": 1,
+            "updated_at": 1, "current_message_id": "m2"}
+
+
+def _good_msg_rows():
+    base = {c: None for c in _MSG_COLS}
+    return [{**base, "id": "c1-m1", "chat_id": "c1", "role": "user", "content": '"hi"',
+             "created_at": 1},
+            {**base, "id": "c1-m2", "chat_id": "c1", "parent_id": "m1", "role": "assistant",
+             "content": '"hello"', "created_at": 2}]
+
+
+def test_messages_table_layout_loads(tmp_path, db):
+    path = _table_db(tmp_path / "webui.db", _good_chat_row(), _good_msg_rows())
+    items = openwebui.load_chats_from_db(path)
+    stats, _ = run(db, items)
+    assert stats["imported"] == 1
+    assert [m["content"] for m in db.messages(db.list_chats()[0]["id"])] == ["hi", "hello"]
+
+
+def test_message_row_without_a_text_id_is_skipped(tmp_path, db):
+    rows = _good_msg_rows()
+    rows.append({**rows[1], "id": 7})                 # the crash found in the review
+    rows.append({**rows[1], "id": b"c1-m3"})
+    path = _table_db(tmp_path / "webui.db", _good_chat_row(), rows)
+    items = openwebui.load_chats_from_db(path)
+    assert sorted(items[0]["chat"]["history"]["messages"]) == ["m1", "m2"]
+    stats, _ = run(db, items)
+    assert stats["imported"] == 1
+
+
+@pytest.mark.parametrize("value", _ODD)
+@pytest.mark.parametrize("column", _CHAT_COLS)
+def test_odd_values_in_chat_columns_do_not_crash(tmp_path, db, column, value):
+    path = _table_db(tmp_path / "webui.db", {**_good_chat_row(), column: value}, _good_msg_rows())
+    run(db, openwebui.load_chats_from_db(path))
+
+
+@pytest.mark.parametrize("value", _ODD)
+@pytest.mark.parametrize("column", _MSG_COLS)
+def test_odd_values_in_message_columns_do_not_crash(tmp_path, db, column, value):
+    rows = _good_msg_rows()
+    rows[1][column] = value
+    path = _table_db(tmp_path / "webui.db", _good_chat_row(), rows)
+    run(db, openwebui.load_chats_from_db(path))
+
+
+@pytest.mark.parametrize("history", ['"text"', "[1]", "5", "null"])
+def test_odd_history_in_a_database_does_not_crash(tmp_path, db, history):
+    row = {**_good_chat_row(), "chat": f'{{"history": {history}}}'}
+    path = _table_db(tmp_path / "webui.db", row, _good_msg_rows())
+    stats, _ = run(db, openwebui.load_chats_from_db(path))
+    assert stats["imported"] == 1                    # messages come from the table instead
+
+
+def test_chat_table_without_a_chat_column_does_not_crash(tmp_path):
+    import sqlite3
+    con = sqlite3.connect(tmp_path / "webui.db")
+    con.execute("CREATE TABLE chat (id, title, updated_at)")
+    con.execute("INSERT INTO chat VALUES ('c1', 't', 1)")
+    con.commit()
+    con.close()
+    assert openwebui.load_chats_from_db(tmp_path / "webui.db") == []

@@ -123,12 +123,16 @@ def _messages_from_table(con: sqlite3.Connection, chat_id: str) -> dict:
 
     Row ids there are "<chat id>-<message id>"; parent_id and current_message_id use the
     bare message id. Rebuild the history.messages tree that the export format uses.
+    SQLite columns can hold any type, so a row without a text id is skipped.
     """
     msgs = {}
     prefix = f"{chat_id}-"
     for r in con.execute("SELECT * FROM chat_message WHERE chat_id = ? ORDER BY created_at", (chat_id,)):
         r = dict(r)
-        mid = r["id"][len(prefix):] if r["id"].startswith(prefix) else r["id"]
+        rid = _str(r.get("id"))
+        if rid is None:
+            continue
+        mid = (rid[len(prefix):] if rid.startswith(prefix) else rid) or rid
         data = _json(r.get("data")) or {}
         msg = dict(data) if isinstance(data, dict) else {}
         content = _json(r.get("content") or "")  # stored JSON-encoded (string or parts list)
@@ -163,12 +167,14 @@ def load_chats_from_db(db_path: Path) -> list[dict]:
         out = []
         for r in con.execute("SELECT * FROM chat ORDER BY updated_at").fetchall():
             item = dict(r)
-            item["chat"] = _json(item["chat"])
+            item["chat"] = _json(item.get("chat"))
             if not isinstance(item["chat"], dict):
                 continue
             item["meta"] = _json(item.get("meta"))
-            history = item["chat"].get("history") or {}
-            if not history.get("messages") and has_table:
+            history = item["chat"].get("history")
+            history = history if isinstance(history, dict) else {}
+            # (the database is read as untrusted: any column can hold any type)
+            if not history.get("messages") and has_table and _str(item.get("id")):
                 item["chat"]["history"] = {
                     "messages": _messages_from_table(con, item["id"]),
                     "currentId": item.get("current_message_id"),
