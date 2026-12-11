@@ -312,7 +312,7 @@ def cmd_export(args, cfg) -> int:
             print(f"no chat #{i}", file=sys.stderr)
             return 1
     default = {"openwebui": f"amoeba-openwebui-{stamp}.json",
-               "jsonl": f"amoeba-{stamp}.jsonl",
+               "jsonl": f"amoeba-chats-{stamp}.jsonl",
                "markdown": f"amoeba-markdown-{stamp}"}[args.format]
     out = Path(args.output or default).expanduser()
     if not _may_write(exporters.output_paths(db, args.format, ids, out), args.force):
@@ -369,8 +369,9 @@ def main(argv: list[str] | None = None) -> int:
 
     s = sub.add_parser("export", help="export chats or memories")
     s.add_argument("what", choices=["chats", "memories"])
-    s.add_argument("--format", choices=exporters.FORMATS, default="openwebui",
-                   help="chats format (default openwebui)")
+    s.add_argument("--format", choices=exporters.FORMATS, default="jsonl",
+                   help="chats format: jsonl (default; amoeba's own, OpenAI message format,"
+                        " reads back with `amoeba import chats`), markdown or openwebui")
     s.add_argument("--chat", type=int, action="append", help="chat number (repeatable; default all)")
     s.add_argument("-o", "--output", help="output file (directory for markdown)")
     s.add_argument("--force", action="store_true",

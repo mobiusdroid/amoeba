@@ -268,17 +268,20 @@ Notes:
 ## Exporting
 
 ```bash
-amoeba export chats                         # all chats, Open WebUI format
+amoeba export chats                         # all chats, amoeba's JSONL format
 amoeba export chats --chat 3 --chat 7       # specific chats
-amoeba export chats --format jsonl          # one chat per line, OpenAI message format
 amoeba export chats --format markdown -o ~/chat-archive   # .md files + images
+amoeba export chats --format openwebui      # for Open WebUI's Import Chats
 amoeba export memories                      # memories as JSON
 amoeba export memories --to-openwebui http://localhost:8080   # asks for the API key
 amoeba backup                               # one-file copy of the whole database
 ```
 
-- **Summaries** are included in every format: in Open WebUI's own `contextSummary`
-  field, as a `summary` field in JSONL, and as a section at the top in Markdown.
+- **JSONL** (the default) is amoeba's own complete format, built on the OpenAI chat
+  format that most tools read. `amoeba import chats` reads it back. See
+  [The JSONL format](#the-jsonl-format) below.
+- **Summaries** are included in every format: as a `summary` field in JSONL, as a section
+  at the top in Markdown, and in Open WebUI's own `contextSummary` field.
 - **Open WebUI format** loads with Open WebUI's *Settings > Chats > Import Chats*. Images
   are embedded as data URLs, so the file is self-contained. Text files that came from Open
   WebUI keep their original file reference. Text files added in amoeba are inlined into
@@ -289,8 +292,6 @@ amoeba backup                               # one-file copy of the whole databas
   would apply to every chat there (`--include-chat-memories` sends them anyway). Create an
   API key in Open WebUI under *Settings > Account*; amoeba asks for it, or reads
   `AMOEBA_OPENWEBUI_KEY`. (`--key` works too, but leaves the key in your shell history.)
-- **JSONL** is amoeba's own complete format, built on the OpenAI chat format that most
-  tools read. See [The JSONL format](#the-jsonl-format) below.
 - **Markdown is safe to open in any viewer.** Imported chats and model replies can contain
   anything, so the export can't run HTML, load images by itself or hold `javascript:`
   links: raw HTML shows as text, images in messages become ordinary links (your own

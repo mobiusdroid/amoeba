@@ -111,10 +111,12 @@ Memories (included in every chat)
 Other
   /context                   context usage
   /context reset             send the full history again
-  /export [fmt] [path]       export this chat: markdown (default), openwebui
-                             or jsonl. Markdown goes into a folder, the others
-                             into a file; default: chat-N-markdown/,
-                             chat-N-openwebui.json or chat-N.jsonl here.
+  /export [fmt] [path]       export this chat: markdown (default), jsonl
+                             (amoeba's own format; amoeba import chats reads
+                             it back) or openwebui. Markdown goes into a
+                             folder, the others into a file; default:
+                             chat-N-markdown/, chat-N.jsonl or
+                             chat-N-openwebui.json here.
                              Asks before replacing files; never writes
                              through a symbolic link
   /info                      server and storage info

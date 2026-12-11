@@ -35,7 +35,7 @@ def test_every_default_export_and_backup_name_is_gitignored(tmp_path, monkeypatc
     db.add_attachment(mid, "image", "p.png", "image/png", data=b"\x89PNG\r\n\x1a\n")
     db.add_memory("a memory")
 
-    for args in (["export", "chats"], ["export", "chats", "--format", "jsonl"],
+    for args in (["export", "chats"], ["export", "chats", "--format", "openwebui"],
                  ["export", "chats", "--format", "markdown"], ["export", "memories"],
                  ["backup"]):
         assert cli.main(["--config", str(cfg), *args]) == 0

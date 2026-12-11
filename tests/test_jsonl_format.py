@@ -148,3 +148,18 @@ def test_sending_to_the_model_is_unchanged(db):
     sent = message_payload(m, db.attachments_for_chat(chat)[mid])
     assert sent == {"role": "user",
                     "content": render_text("notes.txt", "file text") + "\n\nread this"}
+
+
+def test_export_chats_defaults_to_jsonl(tmp_path, monkeypatch):
+    from amoeba import cli
+    from amoeba.db import DB
+    monkeypatch.chdir(tmp_path)
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f'data_dir = "{tmp_path / "data"}"\n')
+    cfg.chmod(0o600)
+    d = DB(tmp_path / "data" / "chat.db")
+    d.add_message(d.create_chat("t"), "user", "hi")
+    d.close()
+    assert cli.main(["--config", str(cfg), "export", "chats"]) == 0
+    [out] = tmp_path.glob("amoeba-chats-*.jsonl")
+    assert json.loads(out.read_text())["format"] == "amoeba-chat/1"

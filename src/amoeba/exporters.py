@@ -17,7 +17,7 @@ from amoeba.attachments import data_url, render_text
 from amoeba.db import DB, load_meta
 from amoeba.private import open_dir, open_private, refuse_link, write_private
 
-FORMATS = ("openwebui", "jsonl", "markdown")
+FORMATS = ("jsonl", "markdown", "openwebui")
 
 
 def _iso(ts: float) -> str:
