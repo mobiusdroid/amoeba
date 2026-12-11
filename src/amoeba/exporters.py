@@ -1,4 +1,4 @@
-"""Exports: Open WebUI JSON, generic JSONL (OpenAI message format), Markdown, memories."""
+"""Exports: amoeba's JSONL (OpenAI message format + message_meta), Markdown, memories."""
 
 from __future__ import annotations
 
@@ -12,12 +12,11 @@ import string
 from datetime import datetime
 from pathlib import Path
 
-from amoeba import openwebui
 from amoeba.attachments import data_url, render_text
 from amoeba.db import DB, load_meta
 from amoeba.private import open_dir, open_private, refuse_link, write_private
 
-FORMATS = ("jsonl", "markdown", "openwebui")
+FORMATS = ("jsonl", "markdown")
 
 
 def _iso(ts: float) -> str:
@@ -169,11 +168,6 @@ def chat_ids_or_all(db: DB, ids: list[int] | None) -> list[int]:
     if ids:
         return ids
     return [c["id"] for c in sorted(db.list_chats(), key=lambda c: c["created_at"])]
-
-
-def export_openwebui(db: DB, ids: list[int], out: Path):
-    data = [openwebui.export_chat(db, i) for i in ids]
-    write_private(out, json.dumps(data, ensure_ascii=False))
 
 
 # -- JSONL: amoeba's own format ---------------------------------------------------------------

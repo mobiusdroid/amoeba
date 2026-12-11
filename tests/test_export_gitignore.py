@@ -35,19 +35,19 @@ def test_every_default_export_and_backup_name_is_gitignored(tmp_path, monkeypatc
     db.add_attachment(mid, "image", "p.png", "image/png", data=b"\x89PNG\r\n\x1a\n")
     db.add_memory("a memory")
 
-    for args in (["export", "chats"], ["export", "chats", "--format", "openwebui"],
+    for args in (["export", "chats"],
                  ["export", "chats", "--format", "markdown"], ["export", "memories"],
                  ["backup"]):
         assert cli.main(["--config", str(cfg), *args]) == 0
 
     r = Repl.__new__(Repl)                   # /export inside a chat
     r.db, r.chat_id = db, chat
-    for fmt in ("markdown", "openwebui", "jsonl"):
+    for fmt in ("markdown", "jsonl"):
         r.cmd_export(fmt)
 
     made = sorted(p.relative_to(work).as_posix() + ("/" if p.is_dir() else "")
                   for p in work.rglob("*"))
-    assert len([m for m in made if "/" not in m.rstrip("/")]) == 8   # all eight were written
+    assert len([m for m in made if "/" not in m.rstrip("/")]) == 6   # all six were written
     not_ignored = [m for m in made if not ignored(m)]
     assert not_ignored == [], f"would be committable: {not_ignored}"
 

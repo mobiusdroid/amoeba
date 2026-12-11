@@ -9,7 +9,7 @@ import stat
 import pytest
 
 from amoeba import config as config_mod
-from amoeba import exporters, openwebui
+from amoeba import exporters
 from amoeba.client import http_client, is_local
 from amoeba.db import DB
 from amoeba.markdown import Renderer, render
@@ -57,43 +57,6 @@ def test_model_text_cannot_send_escapes(seq, template):
         assert VERBATIM_START not in render(text)
 
 
-# -- import: reading attachment files --------------------------------------------------
-
-@pytest.fixture
-def uploads(tmp_path):
-    d = tmp_path / "uploads"
-    d.mkdir()
-    (d / "abc_notes.txt").write_text("inside")
-    (tmp_path / "secret.txt").write_text("SECRET")
-    return d
-
-
-def test_import_reads_files_from_uploads(uploads):
-    assert openwebui._file_bytes({"id": "abc", "name": "notes.txt"}, uploads)[2] == b"inside"
-    f = {"id": "abc", "file": {"path": str(uploads / "abc_notes.txt")}, "name": "n"}
-    assert openwebui._file_bytes(f, uploads)[2] == b"inside"
-
-
-@pytest.mark.parametrize("entry", [
-    {"id": "x", "name": "a", "file": {"path": "SECRET_PATH"}},          # absolute path
-    {"id": "zzz", "name": "../../secret.txt"},                          # ../ through the name
-])
-def test_import_reads_nothing_outside_uploads(uploads, entry):
-    secret = uploads.parent / "secret.txt"
-    entry = json.loads(json.dumps(entry).replace("SECRET_PATH", str(secret)))
-    assert openwebui._file_bytes(entry, uploads)[2] is None
-
-
-def test_import_does_not_follow_symlinks_out(uploads):
-    (uploads / "zzz_link.txt").symlink_to(uploads.parent / "secret.txt")
-    assert openwebui._file_bytes({"id": "zzz", "name": "link.txt"}, uploads)[2] is None
-
-
-def test_import_without_uploads_reads_no_files(uploads):
-    f = {"id": "abc", "name": "notes.txt", "file": {"path": str(uploads / "abc_notes.txt")}}
-    assert openwebui._file_bytes(f, None)[2] is None
-
-
 # -- file permissions ------------------------------------------------------------------
 
 def test_private_helpers(tmp_path):
@@ -126,10 +89,9 @@ def test_database_backup_and_exports_are_private(tmp_path):
     db.backup(tmp_path / "b.db")
     assert mode(tmp_path / "b.db") == 0o600
     exporters.export_jsonl(db, [chat], tmp_path / "x.jsonl")
-    exporters.export_openwebui(db, [chat], tmp_path / "x.json")
     exporters.export_memories(db, tmp_path / "m.json")
     exporters.export_markdown(db, [chat], tmp_path / "md")
-    for p in ("x.jsonl", "x.json", "m.json"):
+    for p in ("x.jsonl", "m.json"):
         assert mode(tmp_path / p) == 0o600, p
     assert mode(tmp_path / "md") == 0o700
     assert all(mode(p) == 0o600 for p in (tmp_path / "md").iterdir())
@@ -241,8 +203,6 @@ def test_model_text_cannot_reorder_the_terminal(ch, template):
 def test_titles_and_names_cannot_reorder_the_terminal(tmp_path, capsys):
     from amoeba.attachments import Attachment
     assert "⟨U+202E⟩" in Attachment("text", "a‮txt.exe", "text/plain", text="x").describe()
-    owner = {"id": "u", "name": "Eve‮", "email": None, "username": None}
-    assert "‮" not in safe(openwebui.owner_label(owner))
 
     from amoeba import cli
     cfg = tmp_path / "config.toml"
@@ -328,7 +288,7 @@ def _repl(db, chat_id):
 
 def test_undo_of_an_imported_message_shows_clean_names(tmp_path, capsys):
     db = DB(tmp_path / "chat.db")
-    chat = db.create_chat("imported", source="openwebui", source_id="zzz")
+    chat = db.create_chat("imported")
     mid = db.add_message(chat, "user", "see attached")
     db.add_attachment(mid, "text", f"notes{OSC52}.txt", "text/plain", text="hello")
     r = _repl(db, chat)

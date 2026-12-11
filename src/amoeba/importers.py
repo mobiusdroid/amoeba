@@ -340,7 +340,7 @@ def import_chats(db: DB, chats: list[Chat], *, update: bool = False) -> dict:
             db.update_chat(chat_id, title=c.title, system_prompt=c.system,
                            created_at=c.created or existing["created_at"],
                            updated_at=c.updated or existing["updated_at"],
-                           raw=None, context_start_id=0)
+                           context_start_id=0)
             db.set_summary(chat_id, None, 0)
         else:
             chat_id = db.create_chat(c.title, c.system, uuid=c.id, created_at=c.created,

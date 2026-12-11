@@ -23,9 +23,9 @@ CREATE TABLE chats (
     context_start_id INTEGER NOT NULL DEFAULT 0,  -- first message id sent to the model
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
-    source TEXT,                              -- e.g. 'openwebui' for imported chats
-    source_id TEXT,
-    raw TEXT,                                 -- original imported JSON, kept for lossless export
+    source TEXT,                              -- unused (was: where an import came from)
+    source_id TEXT,                           -- unused
+    raw TEXT,                                 -- unused (was: the imported original JSON)
     UNIQUE (source, source_id)
 );
 CREATE TABLE messages (
@@ -59,8 +59,8 @@ CREATE TABLE memories (
     chat_id INTEGER REFERENCES chats(id) ON DELETE CASCADE,  -- NULL = global
     created_at REAL NOT NULL,
     updated_at REAL NOT NULL,
-    source TEXT,
-    source_id TEXT,
+    source TEXT,                              -- unused (was: where an import came from)
+    source_id TEXT,                           -- unused
     meta TEXT,
     UNIQUE (source, source_id)
 );
@@ -110,6 +110,30 @@ MIGRATIONS = [
     );
     CREATE INDEX input_history_chat ON input_history(chat_id, id);
     CREATE INDEX input_history_message ON input_history(message_id);
+    """,
+    # Open WebUI support was removed. Chats imported from it are ordinary chats; what only
+    # that support used goes: the stored original JSON (a second copy of the conversation,
+    # with every alternate branch), Open WebUI's ids and file references in the metadata,
+    # and deletion records keyed by them. Nothing amoeba shows or sends changes. The columns
+    # stay (unused): SQLite can't drop UNIQUE columns without rebuilding the tables. The
+    # file is compacted afterwards, so the cleared text is gone from it.
+    r"""
+    UPDATE chats SET raw = NULL, source = NULL, source_id = NULL
+        WHERE raw IS NOT NULL OR source IS NOT NULL OR source_id IS NOT NULL;
+    UPDATE memories SET source = NULL, source_id = NULL
+        WHERE source IS NOT NULL OR source_id IS NOT NULL;
+    UPDATE messages SET meta = json_remove(meta, '$.source_id')
+        WHERE json_valid(meta) AND json_type(meta, '$.source_id') IS NOT NULL;
+    UPDATE attachments SET meta = json_remove(meta, '$.openwebui_file')
+        WHERE json_valid(meta) AND json_type(meta, '$.openwebui_file') IS NOT NULL;
+    UPDATE memories SET meta = json_remove(meta, '$.type', '$.path')
+        WHERE json_valid(meta) AND (json_type(meta, '$.type') IS NOT NULL
+                                    OR json_type(meta, '$.path') IS NOT NULL);
+    UPDATE messages SET meta = NULL WHERE meta = '{}';
+    UPDATE attachments SET meta = NULL WHERE meta = '{}';
+    UPDATE memories SET meta = NULL WHERE meta = '{}';
+    DELETE FROM state WHERE key LIKE 'deleted\_memory:%' ESCAPE '\';
+    INSERT OR REPLACE INTO state (key, value) VALUES ('scrub_pending', '1');
     """,
 ]
 SCRUB_VERSION = 3    # upgrading past this version scrubs what was deleted before it
@@ -203,14 +227,14 @@ class DB:
 
     # -- chats -------------------------------------------------------------
     def create_chat(self, title="", system_prompt=None, *, uuid=None, created_at=None,
-                    updated_at=None, source=None, source_id=None, raw=None) -> int:
+                    updated_at=None) -> int:
         now = time.time()
         with self.con:
             cur = self.con.execute(
-                "INSERT INTO chats (uuid, title, system_prompt, created_at, updated_at,"
-                " source, source_id, raw) VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT INTO chats (uuid, title, system_prompt, created_at, updated_at)"
+                " VALUES (?,?,?,?,?)",
                 (self._uuid_free("chats", uuid), title, system_prompt,
-                 created_at or now, updated_at or created_at or now, source, source_id, raw),
+                 created_at or now, updated_at or created_at or now),
             )
         return cur.lastrowid
 
@@ -219,11 +243,6 @@ class DB:
 
     def find_chat_by_uuid(self, uuid: str):
         return self.con.execute("SELECT * FROM chats WHERE uuid = ?", (uuid,)).fetchone()
-
-    def find_chat_by_source(self, source: str, source_id: str):
-        return self.con.execute(
-            "SELECT * FROM chats WHERE source = ? AND source_id = ?", (source, source_id)
-        ).fetchone()
 
     def list_chats(self, limit: int | None = None):
         sql = ("SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.chat_id = c.id) AS n"
@@ -278,17 +297,8 @@ class DB:
         ).fetchall()
 
     def delete_message(self, message_id: int):
-        from amoeba.openwebui import forget_message   # (openwebui imports this module)
-        row = self.con.execute(
-            "SELECT m.meta, c.id AS chat_id, c.raw FROM messages m JOIN chats c ON c.id = m.chat_id"
-            " WHERE m.id = ?", (message_id,)).fetchone()
-        source_id = load_meta(row).get("source_id") if row and row["raw"] else None
-        raw = forget_message(row["raw"], source_id) if isinstance(source_id, str) else None
         with self.con:
             self.con.execute("DELETE FROM messages WHERE id = ?", (message_id,))
-            if raw is not None:
-                # An imported message is also in the chat's stored original JSON.
-                self.con.execute("UPDATE chats SET raw = ? WHERE id = ?", (raw, row["chat_id"]))
 
     # -- attachments -------------------------------------------------------
     def add_attachment(self, message_id: int, kind: str, name: str, mime: str, *,
@@ -324,20 +334,15 @@ class DB:
     def get_memory(self, memory_id: int):
         return self.con.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
 
-    def find_memory_by_source(self, source: str, source_id: str):
-        return self.con.execute(
-            "SELECT * FROM memories WHERE source = ? AND source_id = ?", (source, source_id)
-        ).fetchone()
-
     def add_memory(self, content: str, *, chat_id=None, created_at=None, updated_at=None,
-                   uuid=None, source=None, source_id=None, meta=None) -> int:
+                   uuid=None, meta=None) -> int:
         now = time.time()
         with self.con:
             cur = self.con.execute(
-                "INSERT INTO memories (uuid, content, chat_id, created_at, updated_at,"
-                " source, source_id, meta) VALUES (?,?,?,?,?,?,?,?)",
+                "INSERT INTO memories (uuid, content, chat_id, created_at, updated_at, meta)"
+                " VALUES (?,?,?,?,?,?)",
                 (self._uuid_free("memories", uuid), content, chat_id, created_at or now,
-                 updated_at or created_at or now, source, source_id, _dump(meta)),
+                 updated_at or created_at or now, _dump(meta)),
             )
         return cur.lastrowid
 
@@ -353,19 +358,12 @@ class DB:
         if not row:
             return False
         with self.con:
-            # Remember deleted memories (their ids, not their text) so that importing them
-            # again, from Open WebUI or an older export, doesn't bring them back.
-            keys = [f"deleted_memory_id:{row['uuid']}"]
-            if row["source"] and row["source_id"]:
-                keys.append(f"deleted_memory:{row['source']}:{row['source_id']}")
-            for key in keys:
-                self.con.execute("INSERT OR IGNORE INTO state (key, value) VALUES (?, '')",
-                                 (key,))
+            # Remember deleted memories (their ids, not their text) so that importing an
+            # older export doesn't bring them back.
+            self.con.execute("INSERT OR IGNORE INTO state (key, value) VALUES (?, '')",
+                             (f"deleted_memory_id:{row['uuid']}",))
             self.con.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
         return True
-
-    def memory_was_deleted(self, source: str, source_id: str) -> bool:
-        return self.get_state(f"deleted_memory:{source}:{source_id}") is not None
 
     def memory_id_was_deleted(self, uuid: str) -> bool:
         return self.get_state(f"deleted_memory_id:{uuid}") is not None

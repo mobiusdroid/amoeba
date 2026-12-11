@@ -1,5 +1,5 @@
-"""Whatever answers at server_url or --to-openwebui could send an endless body, an endless
-line or an endless reply. amoeba stops reading at a limit instead of using up all memory,
+"""Whatever answers at server_url could send an endless body, an endless line or an
+endless reply. amoeba stops reading at a limit instead of using up all memory,
 and keeps what a reply had so far."""
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ import json
 import httpx
 import pytest
 
-from amoeba import client, openwebui
+from amoeba import client
 from amoeba.client import Client, ServerError, TooLarge, http_client
 from amoeba.config import Config
 
@@ -157,37 +157,3 @@ def test_real_limits_are_far_above_real_replies():
 def test_no_compressed_responses_are_asked_for():
     with http_client("http://localhost:1", "") as h:
         assert h.headers["accept-encoding"] == "identity"
-
-
-# -- Open WebUI (export memories --to-openwebui) ----------------------------------------------
-
-@pytest.fixture
-def webui(monkeypatch, small):
-    handler = {}
-
-    def fake_client(url, key, **kw):
-        return httpx.Client(base_url=url,
-                            transport=httpx.MockTransport(lambda req: handler["f"](req)))
-    monkeypatch.setattr(client, "http_client", fake_client)
-    return handler
-
-
-def test_endless_memory_list_is_an_error(webui):
-    body = Endless(b" " * KB, head=b'[{"content": "')
-    webui["f"] = lambda req: httpx.Response(200, content=body)
-    with pytest.raises(openwebui.PushError, match="larger than"):
-        openwebui.push_memories("http://x", "k", ["a"])
-    assert body.sent <= 65 * KB
-
-
-def test_answer_to_adding_a_memory_is_not_read(webui):
-    bodies = []
-
-    def handler(req):
-        if req.method == "GET":
-            return httpx.Response(200, json=[])
-        bodies.append(Endless(b"z" * KB))
-        return httpx.Response(200, content=bodies[-1])
-    webui["f"] = handler
-    assert openwebui.push_memories("http://x", "k", ["a", "b"]) == {"added": 2, "skipped": 0}
-    assert all(b.sent <= 64 * KB for b in bodies)

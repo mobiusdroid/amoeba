@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import sqlite3
 
 from conftest import PNG
@@ -115,14 +116,6 @@ def test_memories_update_and_delete(db):
     assert db.get_memory(mid)["content"] == "changed"
     assert db.delete_memory(mid) is True
     assert db.delete_memory(mid) is False
-
-
-def test_deleted_imported_memory_is_remembered(db):
-    mid = db.add_memory("imported", source="openwebui", source_id="abc")
-    assert db.find_memory_by_source("openwebui", "abc")["id"] == mid
-    db.delete_memory(mid)
-    assert db.memory_was_deleted("openwebui", "abc")
-    assert not db.memory_was_deleted("openwebui", "other")
 
 
 def test_summary_set_and_clear(db):
@@ -297,8 +290,112 @@ def test_upgrading_a_version_3_database_adds_input_history(tmp_path):
     d.con.execute("PRAGMA user_version = 3")
     d.close()
     d = DB(path)
-    assert d.con.execute("PRAGMA user_version").fetchone()[0] == 4
+    assert d.con.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS) + 1
     assert [m["content"] for m in d.messages(chat)] == ["still here"]
     d.add_input(chat, "typed")
     assert d.inputs(chat) == ["typed"]
     d.close()
+
+
+# -- version 5: what only Open WebUI support used is cleared; nothing you use changes ------------
+
+PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x01" * 40
+SECRET_BRANCH = "ALTERNATE-BRANCH-TEXT-ONLY-IN-THE-STORED-ORIGINAL"
+
+
+def _as_open_webui_left_it(path):
+    """A version 4 database holding what an Open WebUI import stored."""
+    d = DB(path)
+    chat = d.create_chat("imported", system_prompt="be kind", created_at=1_700_000_000)
+    d.con.execute("UPDATE chats SET source = 'openwebui', source_id = 'c-1', raw = ?"
+                  " WHERE id = ?", (json.dumps({"chat": {"history": {"messages": {
+                      "alt": {"content": SECRET_BRANCH}}}}}), chat))
+    m1 = d.add_message(chat, "user", "hello", meta={"source_id": "w-1"})
+    m2 = d.add_message(chat, "assistant", "hi", model="gemma", reasoning="think",
+                       meta={"source_id": "w-2", "usage": {"total_tokens": 5},
+                             "finish_reason": "stop"})
+    d.add_message(chat, "user", "continued in amoeba")          # written after the import
+    d.add_attachment(m1, "image", "p.png", "image/png", data=PNG_BYTES,
+                     meta={"openwebui_file": {"id": "f-1", "name": "p.png"}})
+    d.add_attachment(m1, "text", "n.txt", "text/plain", text="file text")
+    d.set_summary(chat, "the summary", m2)
+    d.add_memory("likes tea")
+    mem = d.add_memory("from webui", chat_id=chat, meta={"type": "context", "path": "x"})
+    d.con.execute("UPDATE memories SET source = 'openwebui', source_id = 'mem-1' WHERE id = ?",
+                  (mem,))
+    gone = d.add_memory("deleted one")
+    d.delete_memory(gone)
+    d.con.execute("INSERT INTO state (key, value) VALUES ('deleted_memory:openwebui:old', '')")
+    d.add_input(chat, "typed")
+    d.con.execute("PRAGMA user_version = 4")
+    d.con.commit()
+    d.close()
+    return chat
+
+
+def _everything_you_use(d):
+    """All content amoeba shows, sends or exports, for comparing before and after."""
+    q = lambda sql: [tuple(r) for r in d.con.execute(sql).fetchall()]
+    return (q("SELECT id, uuid, title, system_prompt, created_at, updated_at, summary,"
+              " summary_upto_id, context_start_id FROM chats ORDER BY id"),
+            q("SELECT id, uuid, chat_id, role, content, reasoning, model, created_at"
+              " FROM messages ORDER BY id"),
+            q("SELECT id, uuid, message_id, kind, name, mime, data, text FROM attachments"
+              " ORDER BY id"),
+            q("SELECT id, uuid, content, chat_id, created_at, updated_at FROM memories"
+              " ORDER BY id"),
+            q("SELECT chat_id, text FROM input_history ORDER BY id"))
+
+
+def test_upgrade_to_5_changes_nothing_you_use(tmp_path):
+    path = tmp_path / "chat.db"
+    _as_open_webui_left_it(path)
+    import sqlite3
+    raw = sqlite3.connect(path)
+    raw.row_factory = sqlite3.Row
+    before = _everything_you_use(type("D", (), {"con": raw})())
+    raw.close()
+    d = DB(path)
+    assert d.con.execute("PRAGMA user_version").fetchone()[0] == len(MIGRATIONS) + 1
+    assert _everything_you_use(d) == before
+
+
+def test_upgrade_to_5_clears_what_only_open_webui_used(tmp_path):
+    path = tmp_path / "chat.db"
+    chat = _as_open_webui_left_it(path)
+    d = DB(path)
+    row = d.get_chat(chat)
+    assert (row["raw"], row["source"], row["source_id"]) == (None, None, None)
+    metas = [load_meta(m) for m in d.messages(chat)]
+    assert metas == [{}, {"usage": {"total_tokens": 5}, "finish_reason": "stop"}, {}]
+    assert [load_meta(a) for v in d.attachments_for_chat(chat).values() for a in v] == [{}, {}]
+    mem = [m for m in d.memories(all_chats=True) if m["content"] == "from webui"][0]
+    assert (mem["source"], mem["source_id"], mem["meta"]) == (None, None, None)
+    keys = [r[0] for r in d.con.execute("SELECT key FROM state WHERE key LIKE 'deleted%'")]
+    assert len(keys) == 1 and keys[0].startswith("deleted_memory_id:")   # yours are kept
+    d.close()
+    # Compacted afterwards: the alternate branch's text is gone from the file itself.
+    assert SECRET_BRANCH.encode() not in path.read_bytes()
+    wal = path.with_name(path.name + "-wal")
+    assert not wal.exists() or SECRET_BRANCH.encode() not in wal.read_bytes()
+
+
+def test_upgrade_to_5_on_odd_metadata(tmp_path):
+    path = tmp_path / "chat.db"
+    chat = _as_open_webui_left_it(path)
+    import sqlite3
+    con = sqlite3.connect(path)
+    con.execute("UPDATE messages SET meta = 'not json' WHERE content = 'hello'")
+    con.execute("UPDATE messages SET meta = '[1, 2]' WHERE content = 'hi'")
+    con.commit()
+    con.close()
+    d = DB(path)                                     # no error; odd values are left alone
+    assert [m["meta"] for m in d.messages(chat)][:2] == ["not json", "[1, 2]"]
+
+
+def test_undo_no_longer_touches_anything_else(tmp_path):
+    d = DB(tmp_path / "chat.db")
+    chat = d.create_chat("c")
+    mid = d.add_message(chat, "user", "x", meta={"source_id": "w"})
+    d.delete_message(mid)
+    assert d.messages(chat) == []

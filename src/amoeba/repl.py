@@ -111,12 +111,11 @@ Memories (included in every chat)
 Other
   /context                   context usage
   /context reset             send the full history again
-  /export [fmt] [path]       export this chat: markdown (default), jsonl
+  /export [fmt] [path]       export this chat: markdown (default) or jsonl
                              (amoeba's own format; amoeba import chats reads
-                             it back) or openwebui. Markdown goes into a
-                             folder, the others into a file; default:
-                             chat-N-markdown/, chat-N.jsonl or
-                             chat-N-openwebui.json here.
+                             it back). Markdown goes into a folder, jsonl
+                             into a file; default: chat-N-markdown/ or
+                             chat-N.jsonl here.
                              Asks before replacing files; never writes
                              through a symbolic link
   /info                      server and storage info
@@ -1108,7 +1107,6 @@ class Repl:
             print(red(f"! format must be one of: {', '.join(exporters.FORMATS)}"))
             return
         default = {"markdown": f"chat-{self.chat_id}-markdown",
-                   "openwebui": f"chat-{self.chat_id}-openwebui.json",
                    "jsonl": f"chat-{self.chat_id}.jsonl"}[fmt]
         out = Path(parts[1] if len(parts) > 1 else default).expanduser()
         if not confirm_replace(exporters.output_paths(self.db, fmt, [self.chat_id], out)):

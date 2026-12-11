@@ -25,11 +25,11 @@ def _error_message(err) -> str:
     return str(err)[:500]
 
 
-# Size limits on what a server sends. Anything answering at server_url (or a URL given to
-# --to-openwebui) could otherwise send an endless body or line and use up all memory. Each
-# limit is far above anything a real server sends.
+# Size limits on what a server sends. Anything answering at server_url could otherwise send
+# an endless body or line and use up all memory. Each limit is far above anything a real
+# server sends.
 MB = 1024 * 1024
-MAX_JSON = 32 * MB        # /props, Open WebUI's memory list
+MAX_JSON = 32 * MB        # /props
 MAX_ERROR = 64 * 1024     # the body of an error response (only 500 characters are shown)
 MAX_EVENT = 4 * MB        # one streamed event: a llama-server event holds a token or two
 MAX_REPLY = 32_000_000    # characters of one reply plus its reasoning (millions of tokens)

@@ -5,8 +5,8 @@
 [![MIT license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
 A minimal, fast terminal chat client for [llama.cpp](https://github.com/ggml-org/llama.cpp)'s
-`llama-server`. Chats, memories, pasted text, files, PDFs and images, plus import from and
-export to Open WebUI.
+`llama-server`. Chats, memories, pasted text, files, PDFs and images, with import and
+export in an open format built on OpenAI's chat format.
 
 <img src="docs/screenshots/chat.png" alt="amoeba showing a chat: a question about bubble sort and the model's reply with a syntax-highlighted Python code block" width="900">
 
@@ -104,7 +104,6 @@ Environment variables override the file:
 | `AMOEBA_URL` | `server_url` |
 | `AMOEBA_API_KEY` | `api_key` (falls back to `LLAMA_ARG_API_KEY` if neither is set) |
 | `AMOEBA_CONFIG` | which config file to use |
-| `AMOEBA_OPENWEBUI_KEY` | Open WebUI API key for `export memories --to-openwebui` |
 
 **Your llama-server requires an API key.** Without one you'll see
 `server requires an API key` at startup. Put it in `api_key` or export
@@ -160,8 +159,6 @@ eventually doesn't fit. amoeba handles this the way Open WebUI's compact feature
 - **Limitation:** a summary loses detail. If something must never be forgotten, make it a
   memory (`/remember -c <text>` for this chat only).
 
-Summaries that Open WebUI's compact feature wrote are imported along with the chats.
-
 ### Images and files
 
 - Images are sent to the model as base64 in the OpenAI image format. At startup, the info line
@@ -212,86 +209,21 @@ amoeba import memories amoeba-memories.json       # what `amoeba export memories
   memories whose chat isn't here; making them global would put them into every chat. So
   import the chats first.
 
-## Importing from Open WebUI
-
-amoeba can read Open WebUI's export file, or Open WebUI's database directly (read-only).
-It finds the data folder automatically for pip, `uv tool` and pipx installs. If it can't,
-pass `--db` and `--uploads`, or set `DATA_DIR`.
-
-```bash
-# Everything, straight from Open WebUI's database (chats + memories + attachments):
-amoeba import openwebui
-
-# From an export file (Settings > Chats > Export). Memories still come from webui.db:
-amoeba import openwebui chat-export-1796563644887.json
-
-# Preview / choose:
-amoeba import openwebui --list                    # show what would be imported
-amoeba import openwebui --select                  # pick chats by number
-amoeba import openwebui --match "sarracenia"      # only matching titles
-amoeba import openwebui --no-memories             # chats only
-amoeba import openwebui --no-chats                # memories only
-amoeba import openwebui --user me@example.com     # one account's data (shared Open WebUI)
-```
-
-Notes:
-
-- **Safe to run again:** chats and memories that were already imported are skipped, and
-  memories you deleted in amoeba stay deleted. `--update` re-imports chats, replacing
-  their messages (and anything you added to them in amoeba) but keeping the chat's
-  number and its chat-only memories. With an export file or `--db`, `--update` first
-  lists the chats it would replace and asks.
-- **Files and databases from elsewhere:** only the `webui.db` amoeba finds by itself is
-  treated as yours. An export file or a database named with `--db` could be someone else's,
-  so amoeba asks before replacing chats, lists memories from a `--db` database and asks
-  before adding them (memories go into every chat), and never adds their summaries to
-  chats you already have.
-- **Several Open WebUI accounts:** one `webui.db` holds every account's chats and
-  memories. If more than one account has any, amoeba lists them and asks whose to import
-  (Enter cancels), or takes `--user` with an email, username or user id. A database with
-  one account imports without asking. Chats in an export file are not filtered; the
-  memories that come with them from `webui.db` are.
-- **Compaction summaries** that Open WebUI wrote are imported too. Running the import again
-  from the `webui.db` amoeba finds by itself adds them to chats imported by an older amoeba
-  version (an export file or `--db` never adds a summary to a chat that is already there).
-- **Newer Open WebUI versions** keep messages in a separate `chat_message` table. Both
-  layouts are supported.
-- **Branches:** Open WebUI keeps every regenerated or edited version of a message as a
-  branch. The branch you were last viewing becomes the amoeba conversation. The other
-  branches are kept and come back when you export to Open WebUI.
-- **Attachments:** Open WebUI's export file doesn't contain uploaded files, only
-  references. amoeba copies the actual images and files from Open WebUI's `uploads/`
-  folder into its own database.
-- Reasoning and tool-call blocks in old assistant messages are stripped. Failed (empty)
-  replies are skipped when sending history to the model.
-
 ## Exporting
 
 ```bash
 amoeba export chats                         # all chats, amoeba's JSONL format
 amoeba export chats --chat 3 --chat 7       # specific chats
 amoeba export chats --format markdown -o ~/chat-archive   # .md files + images
-amoeba export chats --format openwebui      # for Open WebUI's Import Chats
 amoeba export memories                      # memories as JSON
-amoeba export memories --to-openwebui http://localhost:8080   # asks for the API key
 amoeba backup                               # one-file copy of the whole database
 ```
 
 - **JSONL** (the default) is amoeba's own complete format, built on the OpenAI chat
   format that most tools read. `amoeba import chats` reads it back. See
   [The JSONL format](#the-jsonl-format) below.
-- **Summaries** are included in every format: as a `summary` field in JSONL, as a section
-  at the top in Markdown, and in Open WebUI's own `contextSummary` field.
-- **Open WebUI format** loads with Open WebUI's *Settings > Chats > Import Chats*. Images
-  are embedded as data URLs, so the file is self-contained. Text files that came from Open
-  WebUI keep their original file reference. Text files added in amoeba are inlined into
-  the message so the content isn't lost.
-- **Memories → Open WebUI:** Open WebUI can't import memories from a file, so
-  `--to-openwebui` adds them through its API, skipping ones that already exist. Only
-  global memories are sent: Open WebUI has no per-chat memories, so a chat-only memory
-  would apply to every chat there (`--include-chat-memories` sends them anyway). Create an
-  API key in Open WebUI under *Settings > Account*; amoeba asks for it, or reads
-  `AMOEBA_OPENWEBUI_KEY`. (`--key` works too, but leaves the key in your shell history.)
+- **Summaries** are included in both formats: as a `summary` field in JSONL, and as a
+  section at the top in Markdown.
 - **Markdown is safe to open in any viewer.** Imported chats and model replies can contain
   anything, so the export can't run HTML, load images by itself or hold `javascript:`
   links: raw HTML shows as text, images in messages become ordinary links (your own

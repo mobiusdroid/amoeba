@@ -113,12 +113,11 @@ def test_files_are_private_whatever_the_umask(tmp_path):
 
 # -- the exporters themselves (no questions: callers ask) ------------------------------------
 
-@pytest.mark.parametrize("fmt, ext", [("jsonl", ".jsonl"), ("openwebui", ".json")])
-def test_file_exports_refuse_a_link(db, tmp_path, victim, fmt, ext):
-    link = tmp_path / f"chat-1{ext}"
+def test_jsonl_export_refuses_a_link(db, tmp_path, victim):
+    link = tmp_path / "chat-1.jsonl"
     link.symlink_to(victim)
     with pytest.raises(UnsafeTarget):
-        getattr(exporters, f"export_{fmt}")(db, [db.chat], link)
+        exporters.export_jsonl(db, [db.chat], link)
     assert victim.read_text() == "precious"
 
 

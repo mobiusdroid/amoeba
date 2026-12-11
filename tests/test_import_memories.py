@@ -162,15 +162,6 @@ def test_deletion_records_keep_no_text(tmp_path):
     assert d.memory_id_was_deleted(uid)
 
 
-def test_imported_open_webui_memories_still_record_both(tmp_path):
-    d = DB(tmp_path / "d.db")
-    mid = d.add_memory("x", source="openwebui", source_id="w1")
-    d.delete_memory(mid)
-    assert d.memory_was_deleted("openwebui", "w1")
-    assert d.memory_id_was_deleted(d.con.execute(
-        "SELECT substr(key, 19) FROM state WHERE key LIKE 'deleted_memory_id:%'").fetchone()[0])
-
-
 # -- untrusted file ------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("data, message", [

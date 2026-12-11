@@ -25,7 +25,7 @@ def full_chat(db):
     db.add_message(chat, "assistant", "hi", model="gemma-3", reasoning="greet back",
                    meta={"finish_reason": "stop", "usage": {"completion_tokens": 1},
                          "interrupted": True, "timings": {"predicted_n": 1},
-                         "source_id": "webui-123", "openwebui_file": {"x": 1}})
+                         "source_id": "imported-123", "something_internal": {"x": 1}})
     mid = db.add_message(chat, "user", "see attached")
     db.add_attachment(mid, "text", "notes.txt", "text/plain", text="file text")
     db.add_attachment(mid, "image", "photo.png", "image/png", data=PNG)
@@ -81,7 +81,7 @@ def test_reply_meta_keeps_model_reasoning_and_generation_info_only(db, tmp_path)
     assert reply["model"] == "gemma-3" and reply["reasoning"] == "greet back"
     assert reply["finish_reason"] == "stop" and reply["interrupted"] is True
     assert reply["usage"] == {"completion_tokens": 1} and reply["timings"] == {"predicted_n": 1}
-    assert "source_id" not in reply and "openwebui_file" not in reply
+    assert "source_id" not in reply and "something_internal" not in reply
     assert "model" not in rec["message_meta"][1] and "reasoning" not in rec["message_meta"][1]
 
 
