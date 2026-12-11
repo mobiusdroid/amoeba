@@ -187,6 +187,15 @@ def test_odd_entries_are_skipped_and_reported(env, tmp_path, capsys):
     assert contents(open_db()) == [(None, "fine"), (None, "odd id")]
 
 
+def test_lone_surrogates_are_skipped_and_reported(env, tmp_path, capsys):
+    run, open_db, _ = env
+    f = write(tmp_path / "m.json", r'[{"content": "bad \ud800"}, {"id": "\udfff", "content": "x"},'
+                                   r' {"content": "fine 😀"}]')
+    assert run(f, ["y"]) == 0
+    assert capsys.readouterr().err.count("isn't valid Unicode") == 2
+    assert contents(open_db()) == [(None, "fine \U0001F600")]
+
+
 def test_bom_is_accepted(tmp_path):
     f = tmp_path / "m.json"
     f.write_bytes(b"\xef\xbb\xbf" + json.dumps([{"content": "x"}]).encode())

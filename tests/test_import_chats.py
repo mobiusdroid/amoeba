@@ -463,6 +463,49 @@ def test_deep_nesting_is_a_problem_not_a_crash(tmp_path):
     assert len(chats) == 1 and len(problems) == 1
 
 
+
+# JSON can write half of a UTF-16 pair on its own; Python accepts it, the database can't store
+# it. Found only while writing, it stopped imports halfway (and --update had already deleted).
+LONE = r'{"id": "c2", "title": "t", "messages": [{"role": "user", "content": "hi"},' \
+       r' {"role": "assistant", "content": "bad \ud800 here"}]}'
+
+
+def test_lone_surrogates_skip_the_chat_not_crash(tmp_path):
+    f = tmp_path / "f.jsonl"
+    good = {"id": "c1", "messages": [{"role": "user", "content": "fine"}]}
+    f.write_text(LONE + "\n" + json.dumps(good) + "\n")
+    chats, problems = read(f)
+    assert [c.id for c in chats] == ["c1"]
+    assert problems == ["line 1: contains text that isn't valid Unicode (a lone surrogate"
+                        " like \\ud800)"]
+    for where in ('"title": "\\udfff"', '"x\\ud800": 1', '"message_meta": [{"model": "\\ud83d"}]'):
+        f.write_text('{' + where + ', "messages": [{"role": "user", "content": "a"}]}')
+        assert read(f)[0] == [], where
+    f.write_bytes(b'{"messages": [{"role": "user", "content": "raw \xed\xa0\x80"}]}')
+    assert read(f)[0] == []                        # the same, as raw bytes instead of an escape
+
+
+def test_escaped_pairs_are_fine(tmp_path):
+    f = tmp_path / "f.jsonl"
+    f.write_text(r'{"messages": [{"role": "user", "content": "😀"}]}')
+    chats, problems = read(f)
+    assert problems == [] and chats[0].messages[0]["content"] == "\U0001F600"
+
+
+def test_update_with_lone_surrogates_keeps_the_chat(env, tmp_path, capsys):
+    run, open_db, asked = env
+    db = open_db()
+    cid = db.create_chat("mine", uuid="c2")
+    for i in range(3):
+        db.add_message(cid, "user", f"precious {i}")
+    f = tmp_path / "f.jsonl"
+    f.write_text(LONE + "\n")
+    assert run(f, "--update") == 1
+    assert asked == []                              # nothing to replace, so nothing asked
+    assert [m["content"] for m in open_db().messages(cid)] == [f"precious {i}" for i in range(3)]
+    assert "isn't valid Unicode" in capsys.readouterr().err
+
+
 # -- the command ----------------------------------------------------------------------------------
 
 def test_list_match_and_select(env, tmp_path, capsys):

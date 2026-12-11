@@ -61,6 +61,17 @@ class Chat:
 
 # -- small checks for untrusted values ---------------------------------------------------------
 
+def _storable(value) -> bool:
+    """Whether every string in a parsed JSON value is real Unicode text. JSON can write half
+    of a UTF-16 pair on its own ("\\ud800"), which Python accepts but the database can't
+    store: found only when writing, it would stop an import halfway."""
+    try:
+        json.dumps(value, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def _str(value) -> str | None:
     return value if isinstance(value, str) and value else None
 
@@ -238,6 +249,8 @@ def parse_chat(rec, line: int) -> Chat:
     """Check one JSON line and turn it into a Chat. Raises Unreadable."""
     if not isinstance(rec, dict):
         raise Unreadable("not a JSON object")
+    if not _storable(rec):
+        raise Unreadable("contains text that isn't valid Unicode (a lone surrogate like \\ud800)")
     fmt = rec.get("format")
     if isinstance(fmt, str) and fmt.startswith(FORMAT):
         version = fmt[len(FORMAT):]
@@ -391,6 +404,10 @@ def read_memories(path: Path) -> tuple[list[dict], list[str]]:
         content = m.get("content") if isinstance(m, dict) else None
         if not isinstance(content, str) or not content.strip():
             problems.append(f"entry {n}: no memory text")
+            continue
+        if not _storable(m):
+            problems.append(f"entry {n}: contains text that isn't valid Unicode"
+                            " (a lone surrogate like \\ud800)")
             continue
         out.append({"id": _str(m.get("id")) and m["id"][:200], "content": content.strip(),
                     "chat": _str(m.get("chat_id")),
