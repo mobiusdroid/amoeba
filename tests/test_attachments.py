@@ -107,6 +107,20 @@ def test_clipboard_image(monkeypatch):
     assert (a.kind, a.name, a.data) == ("image", "clipboard.png", png)
 
 
+def test_clipboard_image_over_the_file_limit(monkeypatch):
+    monkeypatch.setattr(att.shutil, "which", lambda name: "/usr/bin/" + name)
+    monkeypatch.setattr(att, "MAX_FILE_BYTES", 100)
+
+    class Done:
+        stdout = b"\x89PNG\r\n\x1a\n" + b"\x00" * 93       # 101 bytes
+
+    monkeypatch.setattr(att.subprocess, "run", lambda *a, **k: Done())
+    with pytest.raises(AttachError, match="larger than"):
+        att.from_clipboard()
+    Done.stdout = Done.stdout[:100]                           # exactly at the limit: fine
+    assert att.from_clipboard().data == Done.stdout
+
+
 def test_clipboard_without_image(monkeypatch):
     monkeypatch.setattr(att.shutil, "which", lambda name: "/usr/bin/" + name)
 

@@ -108,6 +108,9 @@ def from_clipboard() -> Attachment:
         except (OSError, subprocess.TimeoutExpired):
             continue
         mime = sniff_image(out)
+        if mime and len(out) > MAX_FILE_BYTES:      # the same limit as attaching a file
+            raise AttachError(f"the clipboard image is larger than"
+                              f" {MAX_FILE_BYTES // (1024 * 1024)} MB")
         if mime:
             return Attachment("image", "clipboard" + (mimetypes.guess_extension(mime) or ".png"),
                               mime, data=out)
