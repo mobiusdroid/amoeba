@@ -506,6 +506,66 @@ def test_update_with_lone_surrogates_keeps_the_chat(env, tmp_path, capsys):
     assert "isn't valid Unicode" in capsys.readouterr().err
 
 
+
+# Each chat is stored whole or not at all.
+
+def _failing_attachments(db, monkeypatch, exc):
+    real = db.add_attachment
+
+    def add_attachment(*a, **kw):
+        if a[1] == "text" and a[2] == "second.txt":
+            raise exc
+        return real(*a, **kw)
+    monkeypatch.setattr(db, "add_attachment", add_attachment)
+
+
+def _two_files_chat(cid="c9", title="from file"):
+    files = [{"kind": "text", "name": n, "mime": "text/plain"} for n in ("first.txt", "second.txt")]
+    return {"id": cid, "title": title, "summary": "file summary", "summary_covers_messages": 1,
+            "messages": [{"role": "user", "content": "q"},
+                         {"role": "assistant", "content": "a"},
+                         {"role": "user", "content": ["one", "two", "msg"]}],
+            "message_meta": [{}, {}, {"attachments": [{"part": 0, **files[0]},
+                                                      {"part": 1, **files[1]}]}]}
+
+
+@pytest.mark.parametrize("exc", [RuntimeError("disk"), KeyboardInterrupt()])
+def test_a_failure_halfway_leaves_no_half_chat(tmp_path, monkeypatch, exc):
+    db = DB(tmp_path / "d.db")
+    f = write_lines(tmp_path / "f.jsonl",
+                    {"id": "c1", "messages": [{"role": "user", "content": "before"}]},
+                    _two_files_chat())
+    chats, _ = read(f)
+    _failing_attachments(db, monkeypatch, exc)
+    with pytest.raises(type(exc)):
+        importers.import_chats(db, chats)
+    assert [c["uuid"] for c in db.list_chats()] == ["c1"]     # the chat before it is kept
+    assert db.con.execute("SELECT COUNT(*) FROM messages").fetchone()[0] == 1
+    assert db.con.execute("SELECT COUNT(*) FROM attachments").fetchone()[0] == 0
+    monkeypatch.undo()
+    stats = importers.import_chats(db, chats)                 # and trying again imports it
+    assert (stats["imported"], stats["skipped"]) == (1, 1)
+
+
+@pytest.mark.parametrize("exc", [RuntimeError("disk"), KeyboardInterrupt()])
+def test_a_failure_halfway_through_update_keeps_the_old_chat(tmp_path, monkeypatch, exc):
+    db = DB(tmp_path / "d.db")
+    cid = db.create_chat("mine", system_prompt="my prompt", uuid="c9")
+    for i in range(3):
+        db.add_message(cid, "user", f"precious {i}")
+    db.set_summary(cid, "my summary", db.messages(cid)[0]["id"])
+    before = [tuple(r) for r in db.messages(cid)]
+    chats, _ = read(write_lines(tmp_path / "f.jsonl", _two_files_chat()))
+    _failing_attachments(db, monkeypatch, exc)
+    with pytest.raises(type(exc)):
+        importers.import_chats(db, chats, update=True)
+    assert [tuple(r) for r in db.messages(cid)] == before
+    chat = db.get_chat(cid)
+    assert (chat["title"], chat["system_prompt"], chat["summary"]) == (
+        "mine", "my prompt", "my summary")
+    assert db.search("precious")                              # the search index too
+
+
 # -- the command ----------------------------------------------------------------------------------
 
 def test_list_match_and_select(env, tmp_path, capsys):

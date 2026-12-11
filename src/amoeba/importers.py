@@ -359,29 +359,32 @@ def import_chats(db: DB, chats: list[Chat], *, update: bool = False) -> dict:
         if not c.messages:
             stats["empty"] += 1
             continue
-        if existing:
-            # Replace the messages but keep the chat itself (its number, chat-only memories).
-            chat_id = existing["id"]
-            db.delete_messages(chat_id)
-            db.update_chat(chat_id, title=c.title, system_prompt=c.system,
-                           created_at=c.created or existing["created_at"],
-                           updated_at=c.updated or existing["updated_at"],
-                           context_start_id=0)
-            db.set_summary(chat_id, None, 0)
-        else:
-            chat_id = db.create_chat(c.title, c.system, uuid=c.id, created_at=c.created,
-                                     updated_at=c.updated)
-        ids = []
-        for m in c.messages:
-            mid = db.add_message(chat_id, m["role"], m["content"], reasoning=m["reasoning"],
-                                 model=m["model"], created_at=m["created_at"], uuid=m["uuid"],
-                                 meta=m["meta"], touch=False)
-            ids.append(mid)
-            for f in m["files"]:
-                f = dict(f)
-                db.add_attachment(mid, f.pop("kind"), f.pop("name"), f.pop("mime"), **f)
-        if c.summary and c.summary_upto is not None:
-            db.set_summary(chat_id, c.summary, ids[c.summary_upto])
+        # Each chat is stored whole or not at all: a failure halfway (or Ctrl+C) must not
+        # leave half a chat, or with --update, a chat whose old messages are already gone.
+        with db.transaction():
+            if existing:
+                # Replace the messages but keep the chat itself (its number, chat-only memories).
+                chat_id = existing["id"]
+                db.delete_messages(chat_id)
+                db.update_chat(chat_id, title=c.title, system_prompt=c.system,
+                               created_at=c.created or existing["created_at"],
+                               updated_at=c.updated or existing["updated_at"],
+                               context_start_id=0)
+                db.set_summary(chat_id, None, 0)
+            else:
+                chat_id = db.create_chat(c.title, c.system, uuid=c.id, created_at=c.created,
+                                         updated_at=c.updated)
+            ids = []
+            for m in c.messages:
+                mid = db.add_message(chat_id, m["role"], m["content"], reasoning=m["reasoning"],
+                                     model=m["model"], created_at=m["created_at"], uuid=m["uuid"],
+                                     meta=m["meta"], touch=False)
+                ids.append(mid)
+                for f in m["files"]:
+                    f = dict(f)
+                    db.add_attachment(mid, f.pop("kind"), f.pop("name"), f.pop("mime"), **f)
+            if c.summary and c.summary_upto is not None:
+                db.set_summary(chat_id, c.summary, ids[c.summary_upto])
         stats["notes"].update(c.notes)
         stats["updated" if existing else "imported"] += 1
     return stats

@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import sqlite3
 
+import pytest
+
 from conftest import PNG
 
 from amoeba.db import DB, MIGRATIONS, load_meta
@@ -399,3 +401,21 @@ def test_undo_no_longer_touches_anything_else(tmp_path):
     mid = d.add_message(chat, "user", "x", meta={"source_id": "w"})
     d.delete_message(mid)
     assert d.messages(chat) == []
+
+
+def test_transaction_saves_all_or_nothing(tmp_path):
+    db = DB(tmp_path / "t.db")
+    with pytest.raises(RuntimeError):
+        with db.transaction():
+            cid = db.create_chat("half")
+            db.add_message(cid, "user", "hi")
+            raise RuntimeError
+    assert db.list_chats() == []
+    with db.transaction():
+        cid = db.create_chat("whole")
+        with db.transaction():                     # nested: part of the outer one
+            db.add_message(cid, "user", "hi")
+    other = DB(tmp_path / "t.db")                  # saved: another connection sees it
+    assert [c["title"] for c in other.list_chats()] == ["whole"]
+    db.create_chat("after")                        # outside one, each change saves at once
+    assert len(other.list_chats()) == 2

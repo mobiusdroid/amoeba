@@ -160,6 +160,7 @@ class DB:
             if extra.exists():
                 extra.chmod(0o600)
         self.path = path
+        self._transaction = False
         self.con = sqlite3.connect(path, timeout=30)
         self.con.row_factory = sqlite3.Row
         self.con.execute("PRAGMA foreign_keys = ON")
@@ -218,6 +219,29 @@ class DB:
         self.con.close()
 
     # -- helpers -----------------------------------------------------------
+    @contextlib.contextmanager
+    def _write(self):
+        """Around each change: saved at once, or with the rest at the end of transaction()."""
+        if self._transaction:
+            yield
+            return
+        with self.con:
+            yield
+
+    @contextlib.contextmanager
+    def transaction(self):
+        """Changes made inside are saved together at the end, or none of them if anything
+        goes wrong on the way (an error, Ctrl+C)."""
+        if self._transaction:                 # already in one: part of it
+            yield
+            return
+        self._transaction = True
+        try:
+            with self.con:                    # commits at the end, rolls back on any exception
+                yield
+        finally:
+            self._transaction = False
+
     def _uuid_free(self, table: str, value: str | None) -> str:
         if value and not self.con.execute(
             f"SELECT 1 FROM {table} WHERE uuid = ?", (value,)
@@ -229,7 +253,7 @@ class DB:
     def create_chat(self, title="", system_prompt=None, *, uuid=None, created_at=None,
                     updated_at=None) -> int:
         now = time.time()
-        with self.con:
+        with self._write():
             cur = self.con.execute(
                 "INSERT INTO chats (uuid, title, system_prompt, created_at, updated_at)"
                 " VALUES (?,?,?,?,?)",
@@ -261,14 +285,14 @@ class DB:
         if not fields:
             return
         cols = ", ".join(f"{k} = ?" for k in fields)
-        with self.con:
+        with self._write():
             self.con.execute(f"UPDATE chats SET {cols} WHERE id = ?", (*fields.values(), chat_id))
 
     def touch_chat(self, chat_id: int):
         self.update_chat(chat_id, updated_at=time.time())
 
     def delete_chat(self, chat_id: int):
-        with self.con:
+        with self._write():
             self.con.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
 
     def message_count(self, chat_id: int) -> int:
@@ -280,7 +304,7 @@ class DB:
     def add_message(self, chat_id: int, role: str, content: str, *, reasoning=None,
                     model=None, meta=None, created_at=None, uuid=None, touch=True) -> int:
         now = time.time()
-        with self.con:
+        with self._write():
             cur = self.con.execute(
                 "INSERT INTO messages (uuid, chat_id, role, content, reasoning, model,"
                 " created_at, meta) VALUES (?,?,?,?,?,?,?,?)",
@@ -297,13 +321,13 @@ class DB:
         ).fetchall()
 
     def delete_message(self, message_id: int):
-        with self.con:
+        with self._write():
             self.con.execute("DELETE FROM messages WHERE id = ?", (message_id,))
 
     # -- attachments -------------------------------------------------------
     def add_attachment(self, message_id: int, kind: str, name: str, mime: str, *,
                        data: bytes | None = None, text: str | None = None, meta=None) -> int:
-        with self.con:
+        with self._write():
             cur = self.con.execute(
                 "INSERT INTO attachments (uuid, message_id, kind, name, mime, data, text, meta)"
                 " VALUES (?,?,?,?,?,?,?,?)",
@@ -337,7 +361,7 @@ class DB:
     def add_memory(self, content: str, *, chat_id=None, created_at=None, updated_at=None,
                    uuid=None, meta=None) -> int:
         now = time.time()
-        with self.con:
+        with self._write():
             cur = self.con.execute(
                 "INSERT INTO memories (uuid, content, chat_id, created_at, updated_at, meta)"
                 " VALUES (?,?,?,?,?,?)",
@@ -347,7 +371,7 @@ class DB:
         return cur.lastrowid
 
     def update_memory(self, memory_id: int, content: str):
-        with self.con:
+        with self._write():
             self.con.execute(
                 "UPDATE memories SET content = ?, updated_at = ? WHERE id = ?",
                 (content, time.time(), memory_id),
@@ -357,7 +381,7 @@ class DB:
         row = self.get_memory(memory_id)
         if not row:
             return False
-        with self.con:
+        with self._write():
             # Remember deleted memories (their ids, not their text) so that importing an
             # older export doesn't bring them back.
             self.con.execute("INSERT OR IGNORE INTO state (key, value) VALUES (?, '')",
@@ -377,7 +401,7 @@ class DB:
                          summary_updated_at=time.time() if summary else None)
 
     def add_suggestion(self, chat_id: int | None, content: str):
-        with self.con:
+        with self._write():
             self.con.execute(
                 "INSERT INTO memory_suggestions (chat_id, content, created_at) VALUES (?,?,?)",
                 (chat_id, content, time.time()),
@@ -390,16 +414,16 @@ class DB:
         ).fetchall()
 
     def delete_suggestion(self, suggestion_id: int):
-        with self.con:
+        with self._write():
             self.con.execute("DELETE FROM memory_suggestions WHERE id = ?", (suggestion_id,))
 
     def delete_messages(self, chat_id: int):
-        with self.con:
+        with self._write():
             self.con.execute("DELETE FROM messages WHERE chat_id = ?", (chat_id,))
 
     # -- input history (Up-arrow recall) -------------------------------------------
     def add_input(self, chat_id: int, text: str) -> int:
-        with self.con:
+        with self._write():
             cur = self.con.execute(
                 "INSERT INTO input_history (chat_id, text, created_at) VALUES (?,?,?)",
                 (chat_id, text, time.time()))
@@ -407,7 +431,7 @@ class DB:
 
     def link_input(self, input_id: int, message_id: int):
         """Tie an input to the message it sent, so deleting the message deletes it too."""
-        with self.con:
+        with self._write():
             self.con.execute("UPDATE input_history SET message_id = ? WHERE id = ?",
                              (message_id, input_id))
 
@@ -417,14 +441,14 @@ class DB:
             "SELECT text FROM input_history WHERE chat_id = ? ORDER BY id DESC", (chat_id,))]
 
     def trim_inputs(self, chat_id: int, keep: int):
-        with self.con:
+        with self._write():
             self.con.execute(
                 "DELETE FROM input_history WHERE chat_id = ? AND id NOT IN"
                 " (SELECT id FROM input_history WHERE chat_id = ? ORDER BY id DESC LIMIT ?)",
                 (chat_id, chat_id, keep))
 
     def delete_inputs(self):
-        with self.con:
+        with self._write():
             self.con.execute("DELETE FROM input_history")
 
     # -- search ------------------------------------------------------------
@@ -447,7 +471,7 @@ class DB:
         return row["value"] if row else default
 
     def set_state(self, key: str, value):
-        with self.con:
+        with self._write():
             self.con.execute(
                 "INSERT INTO state (key, value) VALUES (?, ?)"
                 " ON CONFLICT(key) DO UPDATE SET value = excluded.value",
