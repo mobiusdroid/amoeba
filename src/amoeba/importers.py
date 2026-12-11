@@ -91,7 +91,13 @@ def _time(value) -> float | None:
             ts /= 1000
     else:
         return None
-    return ts if math.isfinite(ts) and ts > 0 else None
+    if not (math.isfinite(ts) and ts > 0):
+        return None
+    try:                       # 9999-12-31T23:59-12:00 is in year 10000 here: can't be shown
+        datetime.fromtimestamp(ts).astimezone()
+    except (ValueError, OverflowError, OSError):
+        return None
+    return ts
 
 
 def _numbers(value) -> dict | None:

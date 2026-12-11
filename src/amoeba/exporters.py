@@ -19,8 +19,13 @@ from amoeba.private import open_dir, open_private, refuse_link, write_private
 FORMATS = ("jsonl", "markdown")
 
 
-def _iso(ts: float) -> str:
-    return datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
+def _iso(ts: float) -> str | None:
+    """The time as ISO 8601 text, or None if it can't be shown as a date (a bad value must
+    not make the whole export fail)."""
+    try:
+        return datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
+    except (ValueError, OverflowError, OSError, TypeError):
+        return None
 
 
 def _slug(text: str) -> str:
@@ -290,7 +295,8 @@ def _markdown_chat(db: DB, chat_id: int, outdir: Path, out_fd: int):
     files_fd = None
     try:
         lines = [f"# {_md(chat['title']) or 'Untitled'}", "",
-                 f"_Created {_iso(chat['created_at'])} · updated {_iso(chat['updated_at'])}_", ""]
+                 f"_Created {_iso(chat['created_at']) or '?'} · updated"
+                 f" {_iso(chat['updated_at']) or '?'}_", ""]
         if chat["system_prompt"]:
             lines += ["**System prompt:**", "", _inert(chat["system_prompt"]), ""]
         if chat["summary"]:
@@ -298,7 +304,7 @@ def _markdown_chat(db: DB, chat_id: int, outdir: Path, out_fd: int):
                       "---", ""]
         for m in db.messages(chat_id):
             label = "User" if m["role"] == "user" else f"Assistant ({_md(m['model']) or 'model'})"
-            lines += [f"## {label}", "", f"_{_iso(m['created_at'])}_", ""]
+            lines += [f"## {label}", "", f"_{_iso(m['created_at']) or '?'}_", ""]
             for a in atts.get(m["id"], []):
                 if a["kind"] == "image" and a["data"]:
                     ext = mimetypes.guess_extension(a["mime"]) or ".bin"

@@ -11,7 +11,6 @@ import tempfile
 import threading
 import time
 from dataclasses import dataclass, field
-from datetime import datetime
 from pathlib import Path
 
 import httpx
@@ -26,7 +25,7 @@ from prompt_toolkit.utils import get_cwidth
 from amoeba import attachments as att
 from amoeba import compaction, exporters
 from amoeba.markdown import Renderer, render
-from amoeba.wrap import WordWrapProcessor, Wrapper, safe, wrap
+from amoeba.wrap import WordWrapProcessor, Wrapper, safe, when as _when, wrap
 from amoeba.attachments import AttachError, Attachment
 from amoeba.client import Client, ServerError
 from amoeba.config import Config
@@ -170,10 +169,6 @@ class Status:
             sys.stdout.write("\r\x1b[K")
             sys.stdout.flush()
             self.shown = False
-
-
-def _when(ts: float) -> str:
-    return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
 
 
 def collect_inline(text: str) -> tuple[str, list[tuple[Path, Attachment]], list[str]]:

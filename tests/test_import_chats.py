@@ -349,9 +349,47 @@ def test_bom_crlf_blank_lines_and_raw_line_separators(tmp_path):
     (1_700_000_000_000, 1_700_000_000.0), ("garbage", None), (True, None), (-5, None),
     (float("inf"), None), (float("nan"), None), (10 ** 400, None), ("9999-99-99", None),
     (None, None), ([1], None),
+    ("9999-12-31T23:59:59-12:00", None),                    # year 10000 in UTC
 ])
 def test_timestamps(value, expected):
     assert importers._time(value) == expected
+
+
+def test_a_date_that_cannot_be_shown_breaks_nothing(tmp_path, capsys):
+    """One far-future date in an import file must not break listing, opening or exporting.
+    The import refuses it; a value already in a database shows as "?"."""
+    late = "9999-12-31T23:59:59-12:00"
+    f = tmp_path / "f.jsonl"
+    f.write_text(json.dumps({"id": "x", "title": "t", "created_at": late, "updated_at": late,
+                             "messages": [{"role": "user", "content": "hi"}],
+                             "message_meta": [{"created_at": late}]}))
+    [chat], _ = read(f)
+    assert chat.created is None and chat.updated is None
+    assert chat.messages[0]["created_at"] is None
+
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f'data_dir = "{tmp_path / "data"}"\n')
+    db = DB(tmp_path / "data" / "chat.db")       # a value that got in some other way
+    cid = db.create_chat("far future")
+    db.add_message(cid, "user", "hello")
+    db.con.execute("UPDATE chats SET created_at = 1e300, updated_at = 1e300")
+    db.con.execute("UPDATE messages SET created_at = 253402343999")
+    db.con.commit()
+    db.close()
+    assert cli.main(["--config", str(cfg), "list"]) == 0
+    assert "?" in capsys.readouterr().out
+    assert cli.main(["--config", str(cfg), "export", "chats", "-o", str(tmp_path / "o.jsonl")]) == 0
+    rec = json.loads((tmp_path / "o.jsonl").read_text())
+    assert rec["created_at"] is None and rec["message_meta"][0]["created_at"] is None
+    assert cli.main(["--config", str(cfg), "export", "chats", "--format", "markdown",
+                     "-o", str(tmp_path / "md")]) == 0
+    assert "_Created ? · updated ?_" in next((tmp_path / "md").glob("*.md")).read_text()
+
+    from amoeba.repl import Repl
+    r = Repl.__new__(Repl)
+    r.db, r.chat_id, r.markdown = DB(tmp_path / "data" / "chat.db"), cid, False
+    r.print_messages(r.db.messages(cid))
+    assert "you ?" in capsys.readouterr().out
 
 
 def test_summary_that_does_not_fit_the_chat_is_dropped(tmp_path):

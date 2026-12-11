@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import re
 import shutil
+from datetime import datetime
 from typing import Callable
 
 from prompt_toolkit.layout.utils import explode_text_fragments
@@ -36,6 +37,15 @@ _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 # are shown as visible ⟨U+202E⟩ markers, as in code blocks. Marks like U+200E/U+200F stay:
 # right-to-left text uses them and they can't reverse letters.
 _DIRECTION = re.compile("[\u202a-\u202e\u2066-\u2069]")
+
+
+def when(ts) -> str:
+    """A stored time as shown in lists and history; "?" if it can't be shown as a date (a
+    bad value must not stop the list or the chat from showing)."""
+    try:
+        return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
+    except (ValueError, OverflowError, OSError, TypeError):
+        return "?"
 
 
 def safe(text) -> str:

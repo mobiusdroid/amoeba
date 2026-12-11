@@ -10,7 +10,7 @@ from pathlib import Path
 from amoeba import config as config_mod
 from amoeba import exporters
 from amoeba.db import DB
-from amoeba.wrap import safe
+from amoeba.wrap import safe, when
 
 
 def _parse_selection(text: str, n: int) -> list[int]:
@@ -227,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
     db = DB(cfg.db_path)
     if args.cmd == "list":
         for c in db.list_chats(args.n):
-            print(f"#{c['id']:<4} {datetime.fromtimestamp(c['updated_at']):%Y-%m-%d %H:%M} "
+            print(f"#{c['id']:<4} {when(c['updated_at']):<16} "
                   f"{c['n']:>4} msgs  {safe(c['title']) or '(untitled)'}")
         return 0
     if args.cmd == "search":
