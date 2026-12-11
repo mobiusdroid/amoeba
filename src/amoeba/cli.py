@@ -212,6 +212,42 @@ def cmd_import_chats(args, cfg) -> int:
     return 1 if problems and not (stats["imported"] or stats["updated"]) else 0
 
 
+def cmd_import_memories(args, cfg) -> int:
+    """amoeba import memories FILE: lists what would be added and asks. Memories go into
+    every chat's prompt (or every prompt of their chat), so a file never adds them unseen."""
+    from amoeba import importers
+    from amoeba.repl import ask_yes
+    path = Path(args.file).expanduser()
+    try:
+        memories, problems = importers.read_memories(path)
+    except (OSError, importers.Unreadable) as e:
+        print(f"cannot read {safe(str(path))}: {safe(str(e))}", file=sys.stderr)
+        return 1
+    for problem in problems[:10]:
+        print(f"  ! {safe(problem)}", file=sys.stderr)
+    if len(problems) > 10:
+        print(f"  ! ... and {len(problems) - 10} more entries skipped", file=sys.stderr)
+    db = DB(cfg.db_path)
+    new, why = importers.new_memories(db, memories)
+    left_out = "".join(f", {n} {reason}" for reason, n in sorted(why.items()))
+    if not new:
+        print(f"memories: none to import{left_out}")
+        return 0
+    print(f"These {len(new)} memories would be added:")
+    for m in new:
+        where = (f"chat #{m['chat_row']['id']} {safe(m['chat_row']['title'] or '(untitled)')}"
+                 if m["chat_row"] else "every chat")
+        text = " ".join(safe(m["content"]).split())
+        long = f"  ({len(m['content']):,} characters)" if len(text) > 200 else ""
+        print(f"  - [{where}] {text[:200]}{long}")
+    if not ask_yes("Import these memories? [y/N] ", default=False):
+        print("memories: none imported")
+        return 1
+    n = importers.import_memories(db, new)
+    print(f"memories: {n} imported{left_out}")
+    return 0
+
+
 def _may_write(paths: list[Path], force: bool) -> bool:
     """Whether an export or backup may go ahead: never through a symbolic link, and only
     replacing existing files after a yes (or with --force)."""
@@ -314,6 +350,9 @@ def main(argv: list[str] | None = None) -> int:
     c.add_argument("--list", action="store_true", help="list chats that would be imported and stop")
     c.add_argument("--update", action="store_true",
                    help="replace chats that are already here (same id) after asking")
+    c = imp.add_parser("memories", help="memories from a file `amoeba export memories`"
+                       " wrote (lists them and asks first)")
+    c.add_argument("file", help="the .json file")
     s = imp.add_parser("openwebui", help="chats and memories from Open WebUI")
     s.add_argument("file", nargs="?", help="export JSON (default: read Open WebUI's webui.db directly)")
     s.add_argument("--db", help="path to Open WebUI's webui.db (auto-detected if omitted; a named database's memories are shown and confirmed before import)")
@@ -360,7 +399,8 @@ def main(argv: list[str] | None = None) -> int:
         print(f"{'created' if created else 'config file:'} {cfg.path}")
         return 0
     if args.cmd == "import":
-        return cmd_import_chats(args, cfg) if args.source == "chats" else cmd_import(args, cfg)
+        return {"chats": cmd_import_chats, "memories": cmd_import_memories}.get(
+            args.source, cmd_import)(args, cfg)
     if args.cmd == "export":
         return cmd_export(args, cfg)
     if args.cmd == "backup":

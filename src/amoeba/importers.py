@@ -359,3 +359,66 @@ def import_chats(db: DB, chats: list[Chat], *, update: bool = False) -> dict:
         stats["notes"].update(c.notes)
         stats["updated" if existing else "imported"] += 1
     return stats
+
+
+# -- memories (what `amoeba export memories` writes) ------------------------------------------
+
+def read_memories(path: Path) -> tuple[list[dict], list[str]]:
+    """The memories in an amoeba memories export (a JSON list), checked: each is a dict with
+    id, content (stripped), chat (the chat's id, or None for all chats) and times. Also a
+    problem description for each entry skipped."""
+    try:
+        data = json.loads(Path(path).read_bytes().removeprefix(b"\xef\xbb\xbf"))
+    except (ValueError, RecursionError):
+        raise Unreadable("not valid JSON") from None
+    if not isinstance(data, list):
+        raise Unreadable("not a list of memories (as `amoeba export memories` writes)")
+    out, problems = [], []
+    for n, m in enumerate(data, 1):
+        content = m.get("content") if isinstance(m, dict) else None
+        if not isinstance(content, str) or not content.strip():
+            problems.append(f"entry {n}: no memory text")
+            continue
+        out.append({"id": _str(m.get("id")) and m["id"][:200], "content": content.strip(),
+                    "chat": _str(m.get("chat_id")),
+                    "created_at": _time(m.get("created_at")),
+                    "updated_at": _time(m.get("updated_at"))})
+    return out, problems
+
+
+def new_memories(db: DB, memories: list[dict]) -> tuple[list[dict], Counter]:
+    """The memories importing would add, each with "chat_row" (None for all chats), and
+    why the others are left out. Left out: memories already here (same id, or the same text
+    for the same chats), ones you deleted, and chat-only memories whose chat isn't here
+    (made global they would go into every chat)."""
+    out, why = [], Counter()
+    have = {(m["chat_id"], m["content"].strip()) for m in db.memories(all_chats=True)}
+    seen = set()
+    for m in memories:
+        if m["id"] and (m["id"] in seen or db.find_memory_by_uuid(m["id"])):
+            why["already here"] += 1
+            continue
+        if m["id"] and db.memory_id_was_deleted(m["id"]):
+            why["deleted in amoeba before"] += 1
+            continue
+        chat = db.find_chat_by_uuid(m["chat"]) if m["chat"] else None
+        if m["chat"] and not chat:
+            why["for chats that aren't here (import the chats first)"] += 1
+            continue
+        key = (chat["id"] if chat else None, m["content"])
+        if key in have:
+            why["already here"] += 1
+            continue
+        have.add(key)
+        if m["id"]:
+            seen.add(m["id"])
+        out.append({**m, "chat_row": chat})
+    return out, why
+
+
+def import_memories(db: DB, memories: list[dict]) -> int:
+    """Store memories that new_memories returned."""
+    for m in memories:
+        db.add_memory(m["content"], chat_id=m["chat_row"]["id"] if m["chat_row"] else None,
+                      uuid=m["id"], created_at=m["created_at"], updated_at=m["updated_at"])
+    return len(memories)

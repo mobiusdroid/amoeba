@@ -174,7 +174,7 @@ Summaries that Open WebUI's compact feature wrote are imported along with the ch
   llama-server runs the vision encoder on the CPU (`--no-mmproj-offload`), and every image in
   the prompt is read again whenever the server's cache is lost. Exports always include all images.
 
-## Importing chats
+## Importing chats and memories
 
 `amoeba import chats` reads a JSONL file: amoeba's own export (see
 [The JSONL format](#the-jsonl-format)), or any file with one OpenAI-format chat per line,
@@ -187,6 +187,7 @@ amoeba import chats chats.jsonl --list            # show what would be imported
 amoeba import chats chats.jsonl --select          # pick chats by number
 amoeba import chats chats.jsonl --match "ohio"    # only matching titles
 amoeba import chats chats.jsonl --update          # replace chats already here (asks first)
+amoeba import memories amoeba-memories.json       # what `amoeba export memories` wrote
 ```
 
 - **Round trip:** a chat exported by amoeba comes back exactly as it was: messages,
@@ -204,6 +205,12 @@ amoeba import chats chats.jsonl --update          # replace chats already here (
   calls, audio and other non-text, non-image parts, and system messages after the start
   of a chat. A `system` or `developer` message at the start becomes the chat's system
   prompt.
+- **Memories** go into prompts, so `amoeba import memories` always lists the ones it would
+  add, with the chat each belongs to, and asks first. It leaves out memories already
+  here (same id, or the same text for the same chats) and memories you deleted. amoeba
+  keeps the ids of deleted memories, not their text. It also leaves out chat-only
+  memories whose chat isn't here; making them global would put them into every chat. So
+  import the chats first.
 
 ## Importing from Open WebUI
 
@@ -345,8 +352,9 @@ in the same order. It's kept apart because some APIs reject unknown fields insid
 - **Dates** are ISO 8601 with the time zone. Each chat is exactly one line, even for
   readers that split on Unicode line separators.
 
-`amoeba import chats` reads it back (see [Importing chats](#importing-chats)). Converting
-it takes a few lines. For example, every chat as a plain transcript:
+`amoeba import chats` reads it back (see
+[Importing chats and memories](#importing-chats-and-memories)). Converting it takes a few
+lines. For example, every chat as a plain transcript:
 
 ```python
 import json

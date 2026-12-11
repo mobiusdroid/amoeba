@@ -353,17 +353,25 @@ class DB:
         if not row:
             return False
         with self.con:
+            # Remember deleted memories (their ids, not their text) so that importing them
+            # again, from Open WebUI or an older export, doesn't bring them back.
+            keys = [f"deleted_memory_id:{row['uuid']}"]
             if row["source"] and row["source_id"]:
-                # Remember deleted imports so re-running an import doesn't bring them back.
-                self.con.execute(
-                    "INSERT OR IGNORE INTO state (key, value) VALUES (?, '')",
-                    (f"deleted_memory:{row['source']}:{row['source_id']}",),
-                )
+                keys.append(f"deleted_memory:{row['source']}:{row['source_id']}")
+            for key in keys:
+                self.con.execute("INSERT OR IGNORE INTO state (key, value) VALUES (?, '')",
+                                 (key,))
             self.con.execute("DELETE FROM memories WHERE id = ?", (memory_id,))
         return True
 
     def memory_was_deleted(self, source: str, source_id: str) -> bool:
         return self.get_state(f"deleted_memory:{source}:{source_id}") is not None
+
+    def memory_id_was_deleted(self, uuid: str) -> bool:
+        return self.get_state(f"deleted_memory_id:{uuid}") is not None
+
+    def find_memory_by_uuid(self, uuid: str):
+        return self.con.execute("SELECT * FROM memories WHERE uuid = ?", (uuid,)).fetchone()
 
     # -- summaries & memory suggestions ----------------------------------------
     def set_summary(self, chat_id: int, summary: str | None, upto_id: int):
