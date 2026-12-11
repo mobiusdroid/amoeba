@@ -347,3 +347,7 @@ The tests use a throwaway database and a fake server (`tests/conftest.py`), so t
 touch your chats or need llama-server running. The most important ones are in
 `tests/test_context.py`: they check that each new turn leaves the earlier prompt
 byte-for-byte identical, which is what lets llama-server reuse its cache.
+
+## AI Disclosure
+
+I used Claude Code and Qwen4 to assist with developing this chat client. This was not built in a single session of "vibe coding"; this project has been a labor of love spanning weeks+ and many iterations, changes, security audits, refactoring, and so on. The LLMs involved were primarily used to write the code. I was responsible for all decision making; the programming language used, the libraries used, how imports and exports should work, the UI design, security testing, the interface functionality, how everything should work on the backend, etc. I also personally review all code produced by the LLMs.
