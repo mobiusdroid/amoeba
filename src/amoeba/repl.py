@@ -700,6 +700,9 @@ class Repl:
                 self.next_default = typed or text
                 print(dim("not sent; your message is back in the prompt"))
                 return
+        # A running compaction must finish first: saving this message mid-compaction would
+        # race it, and the reply would compete with it for the server (and miss its cache).
+        self.wait_background()
         text = sent_text
         inline = [a for _, a in found]
         attachments = self.pending + inline

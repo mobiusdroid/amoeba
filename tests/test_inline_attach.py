@@ -83,7 +83,7 @@ def test_declining_sends_nothing_and_restores_the_input(files, monkeypatch, caps
 def test_only_yes_sends_the_files(files, monkeypatch, answer):
     from amoeba.repl import Repl
     r = Repl.__new__(Repl)
-    r.pending, r.next_default, r.chat_id = [], "", 1
+    r.pending, r.next_default, r.chat_id, r.bg = [], "", 1, None
     sent = []
 
     class Stop(Exception):
