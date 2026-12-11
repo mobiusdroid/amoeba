@@ -30,10 +30,20 @@ from prompt_toolkit.utils import get_cwidth
 # drive the terminal (set the clipboard with OSC 52, fake links, clear the screen, ...).
 _CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 
+# Characters that reorder the text after them: bidi embeddings and overrides (U+202A-202E)
+# and isolates (U+2066-2069). An override makes "exe.txt" display as "txt.exe", and an
+# unclosed one rearranges the rest of the line, including what amoeba prints after it. They
+# are shown as visible ⟨U+202E⟩ markers, as in code blocks. Marks like U+200E/U+200F stay:
+# right-to-left text uses them and they can't reverse letters.
+_DIRECTION = re.compile("[\u202a-\u202e\u2066-\u2069]")
+
 
 def safe(text) -> str:
-    """Untrusted text made safe to print: control characters removed."""
-    return _CONTROL.sub("", text) if text else (text or "")
+    """Untrusted text made safe to print: control characters removed, and characters that
+    change the text direction shown as visible markers."""
+    if not text:
+        return text or ""
+    return _DIRECTION.sub(lambda m: f"⟨U+{ord(m.group()):04X}⟩", _CONTROL.sub("", text))
 
 
 # Markers around verbatim text (never printed). SO/SI are not used by anything else here.

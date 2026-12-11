@@ -209,6 +209,54 @@ def test_hidden_characters_outside_code_are_kept():
     assert "⟨" not in render("normal text and `code`\n```\nplain code\n```")
 
 
+# -- characters that reorder text, everywhere ------------------------------------------------
+
+DIRECTION = [chr(c) for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A))]
+
+
+@pytest.mark.parametrize("ch", DIRECTION)
+def test_safe_shows_direction_changes(ch):
+    out = safe(f"report{ch}exe.txt")
+    assert ch not in out and out == f"report⟨U+{ord(ch):04X}⟩exe.txt"
+
+
+def test_safe_keeps_right_to_left_text_and_its_marks():
+    for text in ("שלום עולם", "مرحبا‏بالعالم", "a‎b", "👨‍👩‍👧", "x​y"):
+        assert safe(text) == text
+
+
+def test_safe_does_both_jobs_at_once():
+    assert safe("\x1b[2Ja‮b\x9b") == "[2Ja⟨U+202E⟩b"
+
+
+@pytest.mark.parametrize("ch", DIRECTION)
+@pytest.mark.parametrize("template", ["prose {} here", "**bold {}**", "> quote {}",
+                                      "- item {}", "# head {}", "`code {}`", "```\ncode {}\n```"])
+def test_model_text_cannot_reorder_the_terminal(ch, template):
+    marker = f"⟨U+{ord(ch):04X}⟩"
+    for out in (render(template.format(ch)), streamed(template.format(ch))):
+        assert ch not in out and out.count(marker) == 1, (template, out)
+
+
+def test_titles_and_names_cannot_reorder_the_terminal(tmp_path, capsys):
+    from amoeba.attachments import Attachment
+    assert "⟨U+202E⟩" in Attachment("text", "a‮txt.exe", "text/plain", text="x").describe()
+    owner = {"id": "u", "name": "Eve‮", "email": None, "username": None}
+    assert "‮" not in safe(openwebui.owner_label(owner))
+
+    from amoeba import cli
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f'data_dir = "{tmp_path / "data"}"\n')
+    cfg.chmod(0o600)
+    d = DB(tmp_path / "data" / "chat.db")
+    d.add_message(d.create_chat("invoice‮fdp.exe"), "user", "unclosed ⁧isolate")
+    d.close()
+    for args in (["list"], ["search", "unclosed"]):
+        assert cli.main(["--config", str(cfg), *args]) == 0
+        out = capsys.readouterr().out
+        assert "‮" not in out and "⁧" not in out and "⟨U+202E⟩" in out, out
+
+
 def test_unencrypted_warning_is_shown_once_per_url(capsys):
     for _ in range(3):                       # e.g. the chat, then background compactions
         http_client("http://192.168.1.5:9931", "k").close()
