@@ -36,22 +36,35 @@ export in an open format built on OpenAI's chat format.
 
 ## Installation
 
-Install it as a command available everywhere (recommended):
+Install a release as a command available everywhere (recommended):
 
 ```bash
 uv python install 3.11    # only if you don't have Python 3.11 or newer yet
-cd ~/Projects/amoeba
-uv tool install --editable . --force \
+git clone https://github.com/mobiusdroid/amoeba.git
+cd amoeba
+git checkout v0.1.0       # the latest release, see the Releases page
+uv tool install . --force \
   -c <(uv export --frozen --no-dev --no-emit-project --no-hashes --quiet)
 amoeba --help
 ```
 
 The `-c <(uv export …)` part installs exactly the dependency versions in `uv.lock`, the
-ones CI checks for known vulnerabilities; a plain `uv tool install` would pick the newest
-versions instead. Run the same command again after an update that changes dependencies.
+ones CI checks for known vulnerabilities. A plain `uv tool install` (or installing the
+wheel attached to a release) would pick the newest versions instead.
 
-`--editable` means changes to the source take effect without reinstalling. To remove it:
-`uv tool uninstall amoeba`.
+To update to a newer release, run this in the `amoeba` folder, then run the
+`uv tool install` command above again:
+
+```bash
+git fetch --tags
+git checkout v0.2.0       # the release you want
+```
+
+To remove it: `uv tool uninstall amoeba`. Your chats and config stay in
+`~/.local/share/amoeba` and `~/.config/amoeba`.
+
+If you're working on amoeba itself, add `--editable` to the `uv tool install` command so
+changes to the source take effect without reinstalling.
 
 Or run it from the project directory without installing:
 
