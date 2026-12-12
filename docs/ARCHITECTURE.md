@@ -34,21 +34,21 @@ flowchart TD
     end
 
     subgraph core["Chat logic"]
-        context["context.py<br/>stored chat → the prompt to send;<br/>fits it into the context window"]
-        compaction["compaction.py<br/>summarizes older messages;<br/>suggests memories"]
+        context["context.py<br/>stored chat → the prompt to send,<br/>fits it into the context window"]
+        compaction["compaction.py<br/>summarizes older messages,<br/>suggests memories"]
         attachments["attachments.py<br/>files, PDFs, images → attachments"]
     end
 
     subgraph io["Storage and the server"]
         db["db.py<br/>chats, messages, attachments,<br/>memories, input history, search"]
-        client["client.py<br/>streams replies; size limits"]
+        client["client.py<br/>streams replies, size limits"]
         exporters["exporters.py<br/>JSONL, Markdown, memories files"]
         importers["importers.py<br/>reads and checks JSONL and memories"]
     end
 
     subgraph display["Display"]
         markdown["markdown.py<br/>streamed Markdown → ANSI colours"]
-        wrap["wrap.py<br/>word wrap; safe() strips escapes"]
+        wrap["wrap.py<br/>word wrap, safe() strips escapes"]
     end
 
     subgraph shared["Used everywhere"]
@@ -112,7 +112,7 @@ flowchart TD
 ```mermaid
 flowchart TD
     start(["amoeba ..."]) --> main["cli.main<br/>parse the command line"]
-    main --> load["config.load<br/>read config.toml (refused if others can write it),<br/>then AMOEBA_URL / AMOEBA_API_KEY"]
+    main --> load["config.load<br/>read config.toml (refused if another user owns<br/>or can change it), then AMOEBA_URL / AMOEBA_API_KEY"]
     load --> which{command?}
     which -- "config" --> writecfg["config.write_default"]
     which -- "import chats / memories" --> imp["cli.cmd_import_chats<br/>cli.cmd_import_memories"]
@@ -132,7 +132,8 @@ database until its first message is sent (`repl.Repl.save_new_chat`). `amoeba op
 ## Sending a message
 
 `repl.Repl.run` reads a line. A line starting with `/` is a command (`repl.Repl.dispatch`);
-`//` sends a message that starts with `/`. Anything else is a message:
+`//` sends a message that starts with `/`. Ctrl+D, or `exit` or `quit` alone, leaves;
+Ctrl+C clears the input. Anything else is a message:
 
 ```mermaid
 sequenceDiagram
@@ -155,10 +156,16 @@ sequenceDiagram
     opt new chat
         Repl->>DB: create_chat() (save_new_chat)
     end
-    Repl->>DB: add_message(user), add_attachment(), link the typed input
+    Repl->>DB: add_message(user), link the typed input, add_attachment()
+    opt the chat has no title
+        Repl->>DB: update_chat(): title from the message's first line
+    end
     Repl->>Repl: generate()
     Repl->>Ctx: build()
-    Ctx->>DB: chat, memories, messages, attachments
+    Ctx->>DB: read the chat, memories, messages, attachments
+    opt the messages don't fit
+        Ctx->>DB: move context_start_id forward
+    end
     Ctx-->>Repl: Built: messages, budget, gap, notes
     Repl->>Client: stream_chat(messages)
     Client->>Server: POST /v1/chat/completions (stream, cache_prompt)
@@ -168,9 +175,9 @@ sequenceDiagram
         Repl->>You: status line, or rendered and wrapped text
     end
     Client-->>Repl: done (timings, usage, finish_reason)
-    Repl->>DB: add_message(assistant, reasoning, model, meta)
+    Repl->>DB: add_message(assistant, reasoning, model, meta), if anything came
     Repl->>Ctx: Estimator.calibrate() from the real token count
-    Repl->>Repl: maybe_compact(): start a background compaction if nearly full
+    Repl->>Repl: maybe_compact(): start a background compaction if needed
 ```
 
 What happens when it goes wrong:
@@ -183,14 +190,18 @@ What happens when it goes wrong:
 - **Anything else raises**: `repl.Repl.run` catches it and `repl.Repl.report_error` prints
   it. If your message wasn't stored, it goes back into the prompt; the session goes on.
 
-`/title` and `/distill` ask the model a question about the chat without storing anything
-(`repl.Repl.ask_side_question`). `/retry` deletes the last reply and calls
+`/title` and `/distill` ask the model about the chat without adding the question or its
+answer to the chat (`repl.Repl.ask_side_question`, which reuses the cached prompt); `/title`
+then stores the title, and `/distill` the memories you approve. `/retry` deletes the last reply and calls
 `repl.Repl.generate` again; `/undo` deletes the last exchange and puts your text back.
 
 ## What is sent: summary, gap and verbatim tail
 
 Each request is the system message, then the chat's messages from `context_start_id` on,
-word for word. Older messages are only in the summary.
+word for word. Older messages are only in the summary. The summary covers the messages up
+to `summary_upto_id`, which can be past `context_start_id`: a compaction summarizes every
+message so far, then keeps the most recent ones word for word too. `/context reset` sets
+`context_start_id` back to the first message.
 
 ```mermaid
 flowchart LR
@@ -202,7 +213,7 @@ flowchart LR
     end
     subgraph chat["The chat's messages, oldest → newest"]
         direction LR
-        covered["covered by the summary<br/>up to summary_upto_id"]
+        covered["only in the summary"]
         gap["gap: neither summarized<br/>nor sent"]
         tail["sent word for word<br/>from context_start_id"]
     end
@@ -210,7 +221,8 @@ flowchart LR
 ```
 
 - `context.build` assembles it. If the messages no longer fit the prompt budget
-  (`context.limits`: the context size minus `reply_reserve`), it moves `context_start_id`
+  (`context.limits`: `context_limit` or the server's context size, whichever is smaller,
+  minus `reply_reserve`, which is capped at a quarter of it), it moves `context_start_id`
   forward (`context.tail_start`) and stores it, so later turns keep the same beginning and
   llama-server can reuse its cache. The messages it leaves out are the **gap**
   (`context.gap_count`) until a compaction summarizes them.
@@ -227,8 +239,9 @@ byte-for-byte unchanged, which is what keeps llama-server's cache working.
 
 ## Background compaction
 
-After a reply, `repl.Repl.maybe_compact` starts a compaction when the prompt and reply used
-`compact_at` (default 85%) of the budget, or when there is a gap. `/compact` starts one by
+After a reply, `repl.Repl.maybe_compact` starts a compaction when `auto_compact` is on, none
+is running, and there is a gap or the prompt and reply used `compact_at` (default 85%) of
+the budget. `/compact` starts one by
 hand.
 
 ```mermaid
@@ -245,13 +258,18 @@ sequenceDiagram
     Repl->>You: "compacting in the background"
     Worker->>Comp: run()
     loop while there is a gap
-        Comp->>Server: summarize the next part (or all of it, if it fits)
+        Comp->>Server: summary + the next part of the gap (all of it and the rest, if it fits)
         Comp->>DB: set_summary(), up to the last message covered
     end
-    Comp->>Server: summarize the whole conversation (reuses the cached prompt)
-    Comp->>DB: set_summary(), move context_start_id forward (keeps compact_keep)
+    opt the gap pass didn't cover everything
+        Comp->>Server: the prompt as sent now + the instruction (cached by the server)
+        Comp->>DB: set_summary(), up to the last message
+    end
+    Comp->>DB: move context_start_id forward, keeping compact_keep of the budget
     Comp->>DB: add_suggestion() for new memory suggestions
-    Worker->>Comp: warm_cache(): send the next prompt with a 1-token reply
+    opt it worked and wasn't cancelled
+        Worker->>Comp: warm_cache(): send the next prompt with a 1-token reply
+    end
     Note over Repl: the prompt shows the status (refreshed every 0.5 s)
     You->>Repl: next message
     Repl->>Repl: wait_background() waits, Ctrl+C sets the cancel event
@@ -264,16 +282,18 @@ sequenceDiagram
   halfway through and the two don't compete for the server.
 - The model's reply is split into the summary and NEW MEMORIES by `compaction.parse`, which
   runs in linear time on any reply (`test_linear_parsing.py`).
-- Failures and cancelling come back as a `compaction.Result`, never as an exception;
-  summary parts already stored are kept, and `/compact` finishes the rest.
+- `compaction.run` reports failures and cancelling in its `compaction.Result` (server
+  errors become `RuntimeError` in `compaction._ask`, then a result), and the worker turns
+  any other exception into a result too, so the chat never crashes from it. Summary parts
+  already stored are kept, and `/compact` finishes the rest.
 - Quitting cancels a running compaction (`repl.Repl.run`).
 
 ## Showing a reply
 
 ```mermaid
 flowchart LR
-    server["client.Client.stream_chat<br/>content pieces"] --> md["markdown.Renderer.feed<br/>Markdown → ANSI;<br/>safe() on text,<br/>reveal() in code"]
-    md --> wr["wrap.Wrapper.feed<br/>word wrap and margins;<br/>code lines left as is"]
+    server["client.Client.stream_chat<br/>content pieces"] --> md["markdown.Renderer.feed<br/>Markdown → ANSI,<br/>safe() on text,<br/>reveal() in code"]
+    md --> wr["wrap.Wrapper.feed<br/>word wrap and margins,<br/>code lines left as is"]
     wr --> out(["terminal"])
     server -. "render_markdown = false" .-> safe["wrap.safe"] --> wr
 ```
@@ -286,6 +306,8 @@ flowchart LR
 - Model text never reaches the terminal raw: escape sequences are removed and characters
   that reorder text are shown as `⟨U+202E⟩`-style markers (`wrap.safe`,
   `markdown.reveal`, `test_security.py`).
+- Reasoning, shown with `show_reasoning = true`, is printed dimmed through `wrap.safe` and
+  the wrapper, without Markdown.
 - The input box wraps whole words too (`wrap.WordWrapProcessor`).
 
 ## Import and export
@@ -294,15 +316,15 @@ flowchart LR
 flowchart LR
     subgraph export["Export (amoeba export, /export)"]
         direction TB
-        e1["cli.cmd_export / repl.Repl.cmd_export"] --> e2["exporters.output_paths<br/>+ ask before replacing<br/>(repl.confirm_replace)"]
+        e1["cli.cmd_export / repl.Repl.cmd_export"] --> e2["exporters.output_paths,<br/>ask before replacing (repl.confirm_replace,<br/>via cli._may_write, which handles --force)"]
         e2 --> e3["exporters.export_jsonl<br/>exporters.export_markdown<br/>exporters.export_memories"]
-        e3 --> e4[("user-only files;<br/>symbolic links refused")]
+        e3 --> e4[("user-only files,<br/>symbolic links refused")]
     end
     subgraph import["Import (amoeba import)"]
         direction TB
-        i1[("JSONL / JSON file")] --> i2["importers.read_chats → parse_chat<br/>importers.read_memories"]
-        i2 --> i3["list, --match, --select;<br/>ask before --update replaces<br/>or memories are added"]
-        i3 --> i4["importers.import_chats<br/>importers.import_memories<br/>(one transaction per chat)"]
+        i1[("JSONL / JSON file")] --> i2["importers.read_chats → parse_chat<br/>importers.read_memories → new_memories"]
+        i2 --> i3["list, --match, --select,<br/>ask before --update replaces<br/>or memories are added"]
+        i3 --> i4["importers.import_chats (one transaction per chat)<br/>importers.import_memories"]
         i4 --> i5[("chat.db")]
     end
 ```
@@ -321,14 +343,15 @@ flowchart LR
 
 ## The database
 
-One SQLite file, `~/.local/share/amoeba/chat.db`, in WAL mode with secure delete on.
+One SQLite file, `chat.db` in `data_dir` (by default `~/.local/share/amoeba/chat.db`), in WAL
+mode with secure delete on.
 
 ```mermaid
 erDiagram
     chats ||--o{ messages : "has"
     messages ||--o{ attachments : "has"
-    chats ||--o{ memories : "chat-only (chat_id NULL = every chat)"
-    chats ||--o{ memory_suggestions : "suggested in"
+    chats |o--o{ memories : "chat-only (chat_id NULL = every chat)"
+    chats |o--o{ memory_suggestions : "suggested in"
     chats ||--o{ input_history : "typed in"
     messages |o--o{ input_history : "sent by"
 
@@ -359,7 +382,7 @@ erDiagram
         text kind "text or image"
         text name
         text mime
-        blob data "image bytes; NULL if no longer available"
+        blob data "image bytes, NULL if no longer available"
         text text "file or PDF text"
     }
     memories {
@@ -400,15 +423,15 @@ erDiagram
 
 | Symptom | Where to look | Tests |
 |---|---|---|
-| amoeba won't start: "not using the config file" | `config._untrusted`: the config file or a folder above it can be changed by other users. | `test_config.py` |
-| "cannot reach …", "server requires an API key" | `client.Client.props`; `server_url`, `api_key`, `AMOEBA_URL`, `AMOEBA_API_KEY` in `config.load`. | `test_client_hostile.py` |
+| amoeba won't start: "not using the config file" | `config._untrusted`: another user owns or can change the config file or a folder above it. The message says which and how to fix it. | `test_config.py` |
+| "cannot reach …", "server requires an API key" | `client.Client.props`; `server_url`, `api_key`, `AMOEBA_URL`, `AMOEBA_API_KEY` in `config.load`. | `test_client_hostile.py`, `test_config.py` |
 | A warning about an unencrypted key | `client.http_client`: an API key sent over plain HTTP to another machine. | `test_security.py` |
 | A reply stops with "passed … characters" or "larger than" | The size limits `client.MAX_REPLY`, `client.MAX_EVENT` and `client.MAX_JSON`. | `test_response_limits.py` |
 | A reply looks garbled or badly coloured | `markdown.Renderer` (try `render_markdown = false` to compare), then `wrap.Wrapper`. | `test_markdown.py`, `test_wrap.py` |
-| Code shows `⟨U+…⟩` markers | Intended: invisible or text-reordering characters in code (`markdown.reveal`). | `test_security.py` |
+| Text shows `⟨U+…⟩` markers | Intended: invisible characters in code (`markdown.reveal`), or characters that reorder text anywhere (`wrap.safe`). | `test_security.py` |
 | The model seems to forget earlier messages | `context.build`: what is sent; `/context` shows it. Check the summary (`/summary`) and whether there is a gap. | `test_context.py` |
 | Every reply reprocesses the whole prompt (slow) | Something changes the start of the prompt each turn: `context.build`, `context.system_text`, `context.chat_items`. Switching chats or a compaction also does this, once. | `test_context.py` |
-| An image is ignored | `context.chat_items` (`images_kept`), and `client.Client.vision`: the server needs `--mmproj`. | `test_context.py`, `test_attachments.py` |
+| An image is ignored | `context.chat_items` (`images_kept`), and `client.Client.vision`: the server needs `--mmproj`; `/info` shows it. | `test_context.py`, `test_client_hostile.py` |
 | A file won't attach, or attaches as the wrong type | `attachments.from_bytes`, `attachments.sniff_image`, `attachments.pdf_text`; `@path` handling in `repl.collect_inline`. | `test_attachments.py`, `test_inline_attach.py` |
 | Compaction fails, never finishes or gives a bad summary | `compaction.run`, `compaction.parse`; the result is reported by `repl.Repl.report_background`. | `test_compaction.py`, `test_linear_parsing.py` |
 | A message hangs on "waiting for compaction" | `repl.Repl.wait_background` waits for the background thread; Ctrl+C cancels it. | `test_send_waits.py` |
@@ -416,6 +439,6 @@ erDiagram
 | Up-arrow shows the wrong things | `repl.ChatHistory` and the `input_history` table. | `test_input_history.py` |
 | A new chat isn't saved, or an empty one is | `repl.Repl.save_new_chat`, `repl.Repl.not_saved`. | `test_unsaved_chat.py` |
 | An import skips chats or parts | The counts and notes it prints come from `importers.parse_chat` and `importers.import_chats`. | `test_import_chats.py`, `test_import_memories.py` |
-| An export won't write, or asks to replace files | `exporters.output_paths`, `cli._may_write`, `repl.confirm_replace`; symbolic links are refused by `private.refuse_link`. | `test_export_overwrite.py`, `test_exporters.py` |
-| "database is locked", or opening is slow once | `db.DB`: another amoeba writing, or a one-time scrub after an upgrade (`db.DB._scrub`). | `test_db.py` |
+| An export won't write, or asks to replace files | `exporters.output_paths`, `cli._may_write`, `repl.confirm_replace`; symbolic links are refused by `private.refuse_link`. | `test_export_overwrite.py` |
+| "database is locked", or opening is slow once | `db.DB` waits up to 30 seconds for another connection (another amoeba, or a background compaction) to finish writing. A one-time scrub after an upgrade rewrites the file (`db.DB._scrub`); if another amoeba has it open, the scrub is tried again next time. | `test_db.py` |
 | Deleted text still found in the database file | `db.DB` secure delete and `db.DB._fts_secure_delete`. | `test_db.py`, `test_input_history.py` |
