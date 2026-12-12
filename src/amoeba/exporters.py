@@ -57,11 +57,9 @@ def _fence(text: str) -> str:
     return "`" * max(3, longest + 1)
 
 
-# -- inert Markdown ------------------------------------------------------------------------
-#
-# The guarantee: every '<' is escaped unless it is inside a code block or code span that
-# any CommonMark viewer will also see as code. Where amoeba and a viewer could disagree, the
-# result is only cosmetic (a visible "&lt;" or "\`"), never live HTML:
+# What _inert() guarantees: every '<' is escaped unless it is inside a code block or code
+# span that any CommonMark viewer will also see as code. Where amoeba and a viewer could
+# disagree, the result is only cosmetic (a visible "&lt;" or "\`"), never live HTML:
 #
 # - Code blocks are written again with amoeba's own fence, at the left margin and longer
 #   than any backtick run inside, so they can't end early or be read as anything else.
@@ -80,7 +78,7 @@ _LANG = re.compile(r"[\w+#.-]{1,30}")
 _PUNCT = frozenset(string.punctuation)
 _ESCAPE = re.compile(r"\\([!-/:-@\[-`{-~])")
 _SPACES = re.compile(r"[ \t]*")
-_DEST_READ = 200          # characters of a link target read to judge it
+_DEST_READ = 200
 _DEST = re.compile(r"[^ \t\r\n\f\v]{0,%d}" % _DEST_READ)
 
 
@@ -95,22 +93,22 @@ def _bad_target(s: str, pos: int) -> bool:
     if dest.startswith(("http://", "https://", "mailto:")):
         return False
     colon = dest.find(":")
-    if colon < 0:                              # no scheme, if the whole target was read
+    if colon < 0:
         return len(raw) == _DEST_READ
     return not any(c in "/?#" for c in dest[:colon])   # "a/b:c" is a path; "x:" a scheme
 
 
 def _inert_line(line: str, next_line: str) -> str:
-    runs: dict[int, list[int]] = {}             # backtick run length -> start positions
+    runs: dict[int, list[int]] = {}
     for m in re.finditer(r"`+", line):
         runs.setdefault(len(m.group()), []).append(m.start())
     pipes = [m.start() for m in re.finditer(r"\|", line)]
-    last = len(line.rstrip(" \t"))             # past it, the rest of the line is blank
+    last = len(line.rstrip(" \t"))
     out, p, n = [], 0, len(line)
     while p < n:
         c = line[p]
         if c == "\\" and p + 1 < n and line[p + 1] in _PUNCT:
-            out.append(line[p:p + 2])           # a backslash escape, kept as it is
+            out.append(line[p:p + 2])
             p += 2
             continue
         if c == "`":
@@ -118,11 +116,11 @@ def _inert_line(line: str, next_line: str) -> str:
             while q < n and line[q] == "`":
                 q += 1
             starts = runs.get(q - p, [])
-            k = bisect.bisect_left(starts, q)   # the closing run: the next one this long
+            k = bisect.bisect_left(starts, q)
             if k < len(starts) and bisect.bisect_left(pipes, q) == bisect.bisect_left(
-                    pipes, starts[k]):          # (no '|' in between)
+                    pipes, starts[k]):
                 end = starts[k] + q - p
-                out.append(line[p:end])         # a code span: kept exactly
+                out.append(line[p:end])
                 p = end
             else:
                 out.append("\\`" * (q - p))
@@ -175,8 +173,6 @@ def chat_ids_or_all(db: DB, ids: list[int] | None) -> list[int]:
     return [c["id"] for c in sorted(db.list_chats(), key=lambda c: c["created_at"])]
 
 
-# -- JSONL: amoeba's own format ---------------------------------------------------------------
-#
 # One chat per line. "messages" is plain OpenAI chat format (what llama-server, OpenAI, Ollama
 # and most tools take): text files as their own text parts, images as data-URL image parts.
 # What that format has no room for is in "message_meta", one entry per message in the same
@@ -184,7 +180,7 @@ def chat_ids_or_all(db: DB, ids: list[int] | None) -> list[int]:
 # documents the format.
 
 JSONL_FORMAT = "amoeba-chat/1"
-_KEPT_META = ("finish_reason", "interrupted", "usage", "timings")   # from a reply's meta
+_KEPT_META = ("finish_reason", "interrupted", "usage", "timings")
 
 
 def _jsonl_message(m, atts) -> tuple[dict, dict]:

@@ -44,8 +44,6 @@ def contents(d):
                   key=lambda x: (x[0] or 0, x[1]))
 
 
-# -- round trip ------------------------------------------------------------------------------------
-
 def test_memories_come_back_exactly_with_their_chats(tmp_path):
     a = DB(tmp_path / "a.db")
     chat = a.create_chat("trip")
@@ -64,8 +62,6 @@ def test_memories_come_back_exactly_with_their_chats(tmp_path):
     assert json.loads((tmp_path / "m2.json").read_text()) == json.loads(
         (tmp_path / "m1.json").read_text())
 
-
-# -- the command asks ----------------------------------------------------------------------------
 
 @pytest.mark.parametrize("answers", [["n"], [""], []])           # no, Enter, no terminal
 def test_lists_and_asks_and_no_adds_nothing(env, tmp_path, capsys, answers):
@@ -114,8 +110,6 @@ def test_long_memories_show_their_length(env, tmp_path, capsys):
     assert "(5,000 characters)" in out and "x" * 201 not in out
 
 
-# -- what is left out ----------------------------------------------------------------------------
-
 def test_already_here_by_id_or_by_text(env, tmp_path, capsys):
     run, open_db, asked = env
     d = open_db()
@@ -161,8 +155,6 @@ def test_deletion_records_keep_no_text(tmp_path):
     assert [tuple(r) for r in rows] == [(f"deleted_memory_id:{uid}", "")]
     assert d.memory_id_was_deleted(uid)
 
-
-# -- untrusted file ------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("data, message", [
     ("{not json", "not valid JSON"), ('{"content": "x"}', "not a list of memories"),

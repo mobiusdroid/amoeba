@@ -70,7 +70,16 @@ def _columns() -> int:
 
 class Wrapper:
     """feed() text (may contain ANSI style codes); returns what can be printed now.
-    Call finish() at the end for whatever is still held back."""
+    Call finish() at the end for whatever is still held back.
+
+    Attributes:
+        bol: True while nothing is printed on the current line yet, not even the margin.
+        col: The visible column on the current line.
+        head: The first visible characters of the line, used to indent wrapped lines.
+        word: The current word, as characters and style codes.
+        space: The spaces (and style codes) before the current word.
+        esc: A partial escape sequence, or None.
+    """
 
     def __init__(self, width: int | None = None, margin: int = 0):
         """width: total line width (default: the terminal's). margin: blank columns kept
@@ -78,14 +87,14 @@ class Wrapper:
         self.fixed_width = width
         self.margin = max(margin, 0)
         self.width = self._text_width()
-        self.bol = True             # nothing printed on this line yet (margin not out)
-        self.col = 0                # visible column on the current line
-        self.head = ""              # first visible characters of the line (for indent)
-        self.word: list[str] = []   # current word (characters and style codes)
+        self.bol = True
+        self.col = 0
+        self.head = ""
+        self.word: list[str] = []
         self.word_w = 0
-        self.space: list[str] = []  # spaces (and style codes) before the current word
+        self.space: list[str] = []
         self.space_w = 0
-        self.esc: str | None = None # partial escape sequence
+        self.esc: str | None = None
         self.verbatim = False
         self.out: list[str] = []
 
@@ -107,10 +116,9 @@ class Wrapper:
         self.out.clear()
         return s
 
-    # ------------------------------------------------------------------------------
     def _text_width(self) -> int:
         total = self.fixed_width or _columns()
-        margin = min(self.margin, max((total - 20) // 2, 0))   # keep at least 20 columns
+        margin = min(self.margin, max((total - 20) // 2, 0))
         self.pad = " " * margin
         return total - 2 * margin
 
@@ -162,7 +170,6 @@ class Wrapper:
             self._code(ch)
         else:
             w = max(get_cwidth(ch), 0)
-            # A word wider than the whole line is broken into line-wide pieces.
             if self.word and self.word_w + w > self.width:
                 self._end_word()
             self.word.append(ch)
@@ -217,7 +224,7 @@ class WordWrapProcessor(Processor):
             return Transformation(ti.fragments)
         chars = explode_text_fragments(ti.fragments)
         out = []
-        pads: list[tuple[int, int]] = []   # (position before padding, number of spaces)
+        pads: list[tuple[int, int]] = []
         x = 0
         for i, frag in enumerate(chars):
             style, ch = frag[0], frag[1]

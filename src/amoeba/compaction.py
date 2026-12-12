@@ -92,9 +92,18 @@ def _drop_summary_heading(text: str) -> str:
 
 @dataclass
 class Result:
+    """The outcome of a compaction.
+
+    Attributes:
+        ok: Whether the compaction finished.
+        message: Why it didn't finish, shown to the user; empty when it did.
+        summarized: How many messages are now sent only as the summary.
+        suggestions: New memory suggestions found in the reply.
+    """
+
     ok: bool
     message: str = ""
-    summarized: int = 0          # messages now only represented by the summary
+    summarized: int = 0
     suggestions: list[str] = field(default_factory=list)
 
 
@@ -150,9 +159,9 @@ def run(cfg: Config, db: DB, client: Client, chat_id: int, est: Estimator, n_ctx
         if not items:
             return Result(False, "nothing to compact yet")
 
-        # 1. Summarize any gap (older messages neither summarized nor sent). If the gap and
-        #    the recent messages fit in one request, do it all in a single pass (reading is
-        #    much cheaper than writing a second summary); otherwise go chunk by chunk.
+        # Summarize any gap (older messages neither summarized nor sent). If the gap and
+        # the recent messages fit in one request, do it all in a single pass (reading is
+        # much cheaper than writing a second summary); otherwise go chunk by chunk.
         full_done = False
         for _ in range(50):
             chat = db.get_chat(chat_id)
@@ -204,7 +213,6 @@ def run(cfg: Config, db: DB, client: Client, chat_id: int, est: Estimator, n_ctx
         else:
             return Result(False, "compaction did not converge; nothing more changed")
 
-        # 2. Summarize everything up to now, reusing the cached prompt.
         items = chat_items(db, chat_id, est, cfg.images_kept)
         if not full_done:
             text = _ask(client, built.messages, max_out, cancel, progress, "compacting")
@@ -214,13 +222,11 @@ def run(cfg: Config, db: DB, client: Client, chat_id: int, est: Estimator, n_ctx
             db.set_summary(chat_id, summary, items[-1].msg["id"])
             suggestions += mems
 
-        # 3. Keep only the most recent messages verbatim.
         chat = db.get_chat(chat_id)
         current = start_index(chat, items)
         new_start = tail_start(items, int(budget * cfg.compact_keep), current)
         db.update_chat(chat_id, context_start_id=items[new_start].msg["id"])
 
-        # 4. Queue memory suggestions that aren't already known.
         known = {m["content"].strip().lower() for m in db.memories(all_chats=True)}
         known |= {s["content"].strip().lower() for s in db.suggestions()}
         fresh = []

@@ -83,7 +83,6 @@ def test_default_config_text_matches_dataclass(tmp_path):
         assert getattr(defaults, key) == value, key
 
 
-# -- a config others can change is refused -------------------------------------------
 def _cfg_in(folder, mode=0o600, folder_mode=0o700):
     folder.mkdir(exist_ok=True)
     p = folder / "config.toml"
@@ -131,7 +130,6 @@ def test_symlink_to_a_config_in_an_open_folder_is_refused(tmp_path):
     link = tmp_path / "home" / "config.toml"
     link.symlink_to(real)
     assert "other users can replace files in" in _refused(link)
-
 
 
 def test_config_below_a_folder_others_can_write_is_refused(tmp_path):

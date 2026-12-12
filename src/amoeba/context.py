@@ -22,7 +22,7 @@ from amoeba.db import DB
 IMAGE_TOKEN_ESTIMATE = 800
 DEFAULT_CHARS_PER_TOKEN = 3.3
 FALLBACK_CONTEXT = 8192
-OVERFLOW_TARGET = 0.7   # when history overflows without compaction, trim to this share
+OVERFLOW_TARGET = 0.7
 
 
 def system_text(cfg: Config, chat, memories, include_summary: bool = True) -> str:
@@ -107,7 +107,7 @@ class Estimator:
 
 @dataclass
 class Item:
-    msg: object        # sqlite Row
+    msg: object
     payload: dict
     cost: int
 
@@ -169,15 +169,32 @@ def gap_count(chat, items: list[Item], start: int) -> int:
 
 @dataclass
 class Built:
+    """The prompt built for one turn, with the numbers behind it.
+
+    Attributes:
+        messages: The messages to send to the server.
+        limit: The context size used, in tokens.
+        budget: The tokens available for the prompt.
+        reserve: The tokens kept free for the reply.
+        est_tokens: The estimated size of the prompt in tokens.
+        start: The index of the first message sent word for word.
+        hidden: How many messages come before the start, sent only as the summary, if any.
+        gap: How many messages before the start the summary doesn't cover.
+        dropped_now: How many messages were newly cut from the front on this call.
+        chars: How many characters the prompt has.
+        images: How many images the prompt has.
+        notes: Warnings to show the user about this prompt.
+    """
+
     messages: list[dict]
     limit: int
     budget: int
     reserve: int
     est_tokens: int
-    start: int = 0                # index of the first verbatim message
-    hidden: int = 0               # messages before the start (only in the summary, if any)
-    gap: int = 0                  # messages before the start that the summary doesn't cover
-    dropped_now: int = 0          # messages newly cut from the front on this call
+    start: int = 0
+    hidden: int = 0
+    gap: int = 0
+    dropped_now: int = 0
     chars: int = 0
     images: int = 0
     notes: list[str] = field(default_factory=list)

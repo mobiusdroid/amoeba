@@ -35,7 +35,7 @@ _DATA_URL = re.compile(r"data:([^;,]*)((?:;[^;,]*)*),", re.I)
 _ATTACHED = re.compile(r"\[Attached file: ([^\n]*)\]\n(`{3,})\n")
 _IMAGE_EXT = {"image/png": ".png", "image/jpeg": ".jpg", "image/gif": ".gif",
               "image/webp": ".webp", "image/bmp": ".bmp"}
-MAX_NAME = 255      # file names and titles from the file are cut to a sane length
+MAX_NAME = 255
 MAX_TITLE = 500
 MAX_ATTACHMENTS = 100   # per message: a crafted one could hold hundreds of thousands
 
@@ -46,7 +46,21 @@ class Unreadable(Exception):
 
 @dataclass
 class Chat:
-    """One chat read from the file and checked, ready to be stored."""
+    """One chat read from the file and checked, ready to be stored.
+
+    Attributes:
+        line: The line of the file the chat is on.
+        id: The chat's id, from the file or computed from its messages.
+        title: The chat's title.
+        system: The system prompt, or None.
+        created: When the chat was created, as a Unix timestamp, or None.
+        updated: When the chat last changed, as a Unix timestamp, or None.
+        messages: The messages to store.
+        summary: The chat's summary, or None.
+        summary_upto: The index in messages of the last message the summary covers.
+        notes: Counts of what was skipped, by reason, to report to the user.
+    """
+
     line: int
     id: str
     title: str
@@ -55,11 +69,9 @@ class Chat:
     updated: float | None
     messages: list[dict]
     summary: str | None = None
-    summary_upto: int | None = None       # index into messages of the last one covered
+    summary_upto: int | None = None
     notes: Counter = field(default_factory=Counter)
 
-
-# -- small checks for untrusted values ---------------------------------------------------------
 
 def _storable(value) -> bool:
     """Whether every string in a parsed JSON value is real Unicode text. JSON can write half
@@ -121,8 +133,6 @@ def _numbers(value) -> dict | None:
     return out or None
 
 
-# -- attachments -------------------------------------------------------------------------------
-
 def _unrender(text: str) -> tuple[str | None, str]:
     """(file name, file text) from "[Attached file: name]" and a code block, the way amoeba
     shows a text file to the model; (None, text) if the part isn't in that form."""
@@ -132,7 +142,7 @@ def _unrender(text: str) -> tuple[str | None, str]:
         body = text[m.end():]
         if body.endswith(closing):
             return m.group(1), body[:-len(closing)]
-        if body == m.group(2):                       # an empty file
+        if body == m.group(2):
             return m.group(1), ""
     return None, text
 
@@ -176,8 +186,6 @@ def _image(part: dict, about: dict, n: int, notes: Counter) -> dict | None:
     return dict(kind="image", name=name or f"image-{n}{_IMAGE_EXT.get(mime, '')}", mime=mime,
                 data=data)
 
-
-# -- one chat ------------------------------------------------------------------------------------
 
 def _message(msg: dict, about: dict, notes: Counter) -> dict | None:
     """A user or assistant message with its attachments, or None if nothing is left."""
@@ -262,7 +270,7 @@ def parse_chat(rec, line: int) -> Chat:
     meta = rec.get("message_meta") if isinstance(rec.get("message_meta"), list) else []
     notes: Counter = Counter()
     system, out = [], []
-    sources = []                 # for each user/assistant message in the file: its index in out
+    sources = []
     for i, msg in enumerate(messages):
         about = meta[i] if i < len(meta) and isinstance(meta[i], dict) else {}
         role = msg.get("role") if isinstance(msg, dict) else None
@@ -309,8 +317,6 @@ def parse_chat(rec, line: int) -> Chat:
     return chat
 
 
-# -- the file ------------------------------------------------------------------------------------
-
 def read_chats(path: Path) -> tuple[list[Chat], list[str]]:
     """The chats in a JSONL file, and a problem description for each line skipped."""
     chats, problems = [], []
@@ -338,8 +344,6 @@ def read_chats(path: Path) -> tuple[list[Chat], list[str]]:
                 problems.append(f"line {n}: unreadable chat data ({e.__class__.__name__})")
     return chats, problems
 
-
-# -- storing -------------------------------------------------------------------------------------
 
 def already_present(db: DB, chats: list[Chat]) -> list[tuple]:
     """(existing chat row, Chat) for each chat whose id is already in the database."""
@@ -390,8 +394,6 @@ def import_chats(db: DB, chats: list[Chat], *, update: bool = False) -> dict:
         stats["updated" if existing else "imported"] += 1
     return stats
 
-
-# -- memories (what `amoeba export memories` writes) ------------------------------------------
 
 def read_memories(path: Path) -> tuple[list[dict], list[str]]:
     """The memories in an amoeba memories export (a JSON list), checked: each is a dict with

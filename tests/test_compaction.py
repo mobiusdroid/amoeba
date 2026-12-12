@@ -18,8 +18,6 @@ N_CTX = 8192
 REPLY = "SUMMARY:\n- we talked about tea\nNEW MEMORIES:\n- likes green tea\n- lives in Ohio"
 
 
-# -- parse -----------------------------------------------------------------------------
-
 @pytest.mark.parametrize("text, summary, memories", [
     (REPLY, "- we talked about tea", ["likes green tea", "lives in Ohio"]),
     ("SUMMARY:\nshort\nNEW MEMORIES:\nNONE", "short", []),
@@ -39,8 +37,6 @@ def test_parse_keeps_summary_bullets_that_mention_memories():
     s, m = compaction.parse("SUMMARY:\n- talked about new memories of school\nNEW MEMORIES:\nNONE")
     assert "new memories of school" in s and m == []
 
-
-# -- run: the normal path ----------------------------------------------------------------
 
 def run(cfg, db, client, chat_id, **kw):
     return compaction.run(cfg, db, client, chat_id, Estimator(), N_CTX, **kw)
@@ -93,8 +89,6 @@ def test_nothing_to_compact(db, cfg):
     assert not res.ok and client.calls == []
 
 
-# -- run: failures leave the chat alone -------------------------------------------------
-
 def _snapshot(db, chat_id):
     c = db.get_chat(chat_id)
     return c["summary"], c["summary_upto_id"], c["context_start_id"], len(db.suggestions())
@@ -133,8 +127,6 @@ def test_progress_is_reported(db, cfg):
     run(cfg, db, FakeClient(REPLY), chat_id, progress=seen.append)
     assert any("reading" in s for s in seen) and any("writing summary" in s for s in seen)
 
-
-# -- run: gaps (messages neither summarized nor sent) ------------------------------------
 
 def _chat_with_gap(db):
     """Summary covers the first 2 exchanges, the context starts at exchange 4:
@@ -193,8 +185,6 @@ def test_cancel_between_chunks_keeps_finished_parts(db):
     chat = db.get_chat(chat_id)
     assert chat["summary"] == "part 0" and 0 < chat["summary_upto_id"] < ids[-2]
 
-
-# -- warm_cache ----------------------------------------------------------------------------
 
 def test_warm_cache_sends_the_next_prompt_with_one_token(db, cfg):
     chat_id = db.create_chat()

@@ -29,10 +29,10 @@ def _error_message(err) -> str:
 # an endless body or line and use up all memory. Each limit is far above anything a real
 # server sends.
 MB = 1024 * 1024
-MAX_JSON = 32 * MB        # /props
-MAX_ERROR = 64 * 1024     # the body of an error response (only 500 characters are shown)
-MAX_EVENT = 4 * MB        # one streamed event: a llama-server event holds a token or two
-MAX_REPLY = 32_000_000    # characters of one reply plus its reasoning (millions of tokens)
+MAX_JSON = 32 * MB
+MAX_ERROR = 64 * 1024
+MAX_EVENT = 4 * MB
+MAX_REPLY = 32_000_000
 
 
 class TooLarge(ServerError):
@@ -148,7 +148,6 @@ class Client:
     def close(self):
         self.http.close()
 
-    # -- server info -------------------------------------------------------
     def props(self, refresh: bool = False) -> dict:
         if self._props is None or refresh:
             self._props, self.props_error = {}, None
@@ -197,14 +196,13 @@ class Client:
                      if isinstance(v, str) and v), "")
         return os.path.basename(name) if name else (self.cfg.model or "")
 
-    # -- chat --------------------------------------------------------------
     def stream_chat(self, messages: list[dict], **extra) -> Iterator[tuple[str, object]]:
         """Yield ('progress', dict), ('reasoning', str), ('content', str), then ('done', dict)."""
         body = {
             "messages": messages,
             "stream": True,
             "cache_prompt": True,        # reuse the KV cache for the unchanged prefix
-            "return_progress": True,     # prompt-processing progress events
+            "return_progress": True,
             "stream_options": {"include_usage": True},
             **self.cfg.sampling,
             **extra,
@@ -216,7 +214,7 @@ class Client:
             if r.status_code != 200:
                 body = read_body(r, MAX_ERROR, "the error", cut=True)
                 raise ServerError(f"HTTP {r.status_code}: {_error_text(body, r.reason_phrase)}")
-            received = 0                 # characters of reply and reasoning so far
+            received = 0
             for line in _lines(r, MAX_EVENT):
                 if not line.startswith("data:"):
                     continue

@@ -218,7 +218,6 @@ class DB:
             pass
         self.con.close()
 
-    # -- helpers -----------------------------------------------------------
     @contextlib.contextmanager
     def _write(self):
         """Around each change: saved at once, or with the rest at the end of transaction()."""
@@ -231,13 +230,14 @@ class DB:
     @contextlib.contextmanager
     def transaction(self):
         """Changes made inside are saved together at the end, or none of them if anything
-        goes wrong on the way (an error, Ctrl+C)."""
-        if self._transaction:                 # already in one: part of it
+        goes wrong on the way (an error, Ctrl+C). Inside another transaction, it becomes
+        part of that one."""
+        if self._transaction:
             yield
             return
         self._transaction = True
         try:
-            with self.con:                    # commits at the end, rolls back on any exception
+            with self.con:
                 yield
         finally:
             self._transaction = False
@@ -249,7 +249,6 @@ class DB:
             return value
         return new_uuid()
 
-    # -- chats -------------------------------------------------------------
     def create_chat(self, title="", system_prompt=None, *, uuid=None, created_at=None,
                     updated_at=None) -> int:
         now = time.time()
@@ -300,7 +299,6 @@ class DB:
             "SELECT COUNT(*) FROM messages WHERE chat_id = ?", (chat_id,)
         ).fetchone()[0]
 
-    # -- messages ----------------------------------------------------------
     def add_message(self, chat_id: int, role: str, content: str, *, reasoning=None,
                     model=None, meta=None, created_at=None, uuid=None, touch=True) -> int:
         now = time.time()
@@ -324,7 +322,6 @@ class DB:
         with self._write():
             self.con.execute("DELETE FROM messages WHERE id = ?", (message_id,))
 
-    # -- attachments -------------------------------------------------------
     def add_attachment(self, message_id: int, kind: str, name: str, mime: str, *,
                        data: bytes | None = None, text: str | None = None, meta=None) -> int:
         with self._write():
@@ -346,7 +343,6 @@ class DB:
             out.setdefault(r["message_id"], []).append(r)
         return out
 
-    # -- memories ----------------------------------------------------------
     def memories(self, chat_id: int | None = None, *, all_chats=False):
         if all_chats:
             return self.con.execute("SELECT * FROM memories ORDER BY id").fetchall()
@@ -395,7 +391,6 @@ class DB:
     def find_memory_by_uuid(self, uuid: str):
         return self.con.execute("SELECT * FROM memories WHERE uuid = ?", (uuid,)).fetchone()
 
-    # -- summaries & memory suggestions ----------------------------------------
     def set_summary(self, chat_id: int, summary: str | None, upto_id: int):
         self.update_chat(chat_id, summary=summary or None, summary_upto_id=upto_id if summary else 0,
                          summary_updated_at=time.time() if summary else None)
@@ -421,7 +416,6 @@ class DB:
         with self._write():
             self.con.execute("DELETE FROM messages WHERE chat_id = ?", (chat_id,))
 
-    # -- input history (Up-arrow recall) -------------------------------------------
     def add_input(self, chat_id: int, text: str) -> int:
         with self._write():
             cur = self.con.execute(
@@ -451,7 +445,6 @@ class DB:
         with self._write():
             self.con.execute("DELETE FROM input_history")
 
-    # -- search ------------------------------------------------------------
     def search(self, text: str, limit: int = 20):
         query = " ".join('"' + t.replace('"', '""') + '"' for t in text.split())
         if not query:
@@ -465,7 +458,6 @@ class DB:
             (query, limit),
         ).fetchall()
 
-    # -- state -------------------------------------------------------------
     def get_state(self, key: str, default=None):
         row = self.con.execute("SELECT value FROM state WHERE key = ?", (key,)).fetchone()
         return row["value"] if row else default

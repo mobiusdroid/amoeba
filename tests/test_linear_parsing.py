@@ -19,7 +19,6 @@ def quick(f, text, limit=1.0):
     return result
 
 
-# -- reading the compaction reply ------------------------------------------------------
 @pytest.mark.parametrize("text", [
     "\n" * 40000,                                         # thousands of blank lines
     "*\n" * 20000,

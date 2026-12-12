@@ -61,8 +61,6 @@ def leftovers(folder):
     return [p.name for p in folder.iterdir() if p.name.endswith(".tmp") or ".backup-" in p.name]
 
 
-# -- the writer ------------------------------------------------------------------------------
-
 def test_writer_refuses_a_link_and_leaves_its_target_alone(tmp_path, victim):
     link = tmp_path / "out.jsonl"
     link.symlink_to(victim)
@@ -110,8 +108,6 @@ def test_files_are_private_whatever_the_umask(tmp_path):
         os.umask(old)
     assert mode(tmp_path / "a") == mode(tmp_path / "b") == 0o600
 
-
-# -- the exporters themselves (no questions: callers ask) ------------------------------------
 
 def test_jsonl_export_refuses_a_link(db, tmp_path, victim):
     link = tmp_path / "chat-1.jsonl"
@@ -183,8 +179,6 @@ def test_output_paths_list_what_markdown_would_replace(db, tmp_path):
     assert exporters.output_paths(db, "jsonl", [db.chat], tmp_path / "x") == [tmp_path / "x"]
 
 
-# -- backups ---------------------------------------------------------------------------------
-
 def test_backup_refuses_a_link(db, tmp_path, victim):
     (tmp_path / "b.db").symlink_to(victim)
     with pytest.raises(UnsafeTarget):
@@ -230,8 +224,6 @@ def test_failed_backup_keeps_the_old_file(db, tmp_path, monkeypatch):
     assert (tmp_path / "b.db").read_text() == "old backup"
     assert leftovers(tmp_path) == [] and leftovers(tmp_path / "data") == []
 
-
-# -- amoeba export / backup: ask before replacing, --force -----------------------------------
 
 @pytest.fixture
 def run(tmp_path, monkeypatch, db):
@@ -316,8 +308,6 @@ def test_cli_markdown_into_a_folder_with_other_files_asks_nothing(run, monkeypat
     assert run("export", "chats", "--format", "markdown", "-o", "md") == 0
     assert asked == [] and open("md/notes.txt").read() == "mine"
 
-
-# -- /export --------------------------------------------------------------------------------
 
 def repl(db):
     r = Repl.__new__(Repl)

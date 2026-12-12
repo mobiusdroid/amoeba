@@ -64,8 +64,6 @@ def text_of(out: str) -> str:
     return html.unescape(re.sub(r"<[^>]+>", "", out))
 
 
-# -- what it blocks ---------------------------------------------------------------------------
-
 @pytest.mark.parametrize("attack", [
     "<img src=x onerror=alert(1)>",
     "<script>alert(1)</script>",
@@ -146,8 +144,6 @@ def test_fuzzed_markdown_never_renders_html():
         assert_inert("".join(rng.choice(pieces) for _ in range(rng.randint(1, 40))))
 
 
-# -- what it keeps --------------------------------------------------------------------------
-
 def test_prose_looks_the_same():
     text = "a < b & c > d, **bold** and *it*, C:\\Users\\me, 5 * 3, x_y_z, AT&T"
     assert text_of(assert_inert(text)) == text_of(render(text))
@@ -181,8 +177,6 @@ def test_hostile_sizes_finish_quickly():
                  "```\n" * n, "\\`" * n, "![" * n, "&#9;" * n]:
         _inert(text)
 
-
-# -- the export itself ----------------------------------------------------------------------
 
 def test_markdown_export_is_inert(tmp_path):
     db = DB(tmp_path / "chat.db")

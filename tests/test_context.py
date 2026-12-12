@@ -23,8 +23,6 @@ def images_in(messages) -> int:
                for p in m["content"] if p["type"] == "image_url")
 
 
-# -- system text -----------------------------------------------------------------------
-
 def test_system_text_order_and_parts(db, cfg):
     cfg.system_prompt = "Be brief."
     chat_id = db.create_chat()
@@ -50,8 +48,6 @@ def test_memories_are_scoped_to_their_chat(db):
     assert [m["content"] for m in db.memories(a)] == ["global fact", "only for a"]
     assert [m["content"] for m in db.memories(b)] == ["global fact"]
 
-
-# -- message payloads ------------------------------------------------------------------
 
 def test_payload_plain_text(db):
     chat_id = db.create_chat()
@@ -104,8 +100,6 @@ def test_merge_same_role():
     assert msgs[0]["content"] == "a"      # input not modified
 
 
-# -- estimates and limits --------------------------------------------------------------
-
 def test_estimator_counts_images_and_calibrates():
     est = Estimator()
     assert est.tokens("x" * 330) == 100 + 8
@@ -125,8 +119,6 @@ def test_limits():
     assert limits(Config(context_limit=100_000), 8192)[0] == 8192    # never above the server
     assert limits(Config(), 0)[0] == 8192                            # unknown: fallback
 
-
-# -- chat items and images_kept -------------------------------------------------------
 
 def test_chat_items_skips_system_and_empty_assistant(db):
     chat_id = db.create_chat()
@@ -166,8 +158,6 @@ def test_build_uses_config_images_kept(db):
     assert build(Config(), db, chat_id, N_CTX, Estimator()).images == 1
     assert build(Config(images_kept=0), db, chat_id, N_CTX, Estimator()).images == 0
 
-
-# -- cache safety ----------------------------------------------------------------------
 
 def test_new_turn_keeps_prompt_prefix_identical(db, cfg):
     """llama-server reuses its cache only for a byte-identical prefix."""
@@ -212,8 +202,6 @@ def test_note_text_is_stable(db, cfg):
     b = build(cfg, db, chat_id, N_CTX, Estimator()).messages
     assert dump(a) == dump(b)
 
-
-# -- trimming, start point and summaries ------------------------------------------------
 
 def small(**kw) -> Config:
     # limit 400, reserve 100 → budget 300 tokens (~990 chars at 3.3 chars/token)

@@ -243,7 +243,7 @@ def main(argv: list[str] | None = None) -> int:
     from amoeba.client import Client
     from amoeba.repl import Repl
 
-    chat_id, title, system = None, "", None     # a new chat, saved at its first message
+    chat_id, title, system = None, "", None
     if args.cmd == "new":
         title, system = args.title, args.system
     elif args.cmd == "open":

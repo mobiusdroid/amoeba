@@ -23,7 +23,7 @@ class AttachError(Exception):
 
 @dataclass
 class Attachment:
-    kind: str            # 'image' or 'text'
+    kind: str
     name: str
     mime: str
     data: bytes | None = None
@@ -108,7 +108,7 @@ def from_clipboard() -> Attachment:
         except (OSError, subprocess.TimeoutExpired):
             continue
         mime = sniff_image(out)
-        if mime and len(out) > MAX_FILE_BYTES:      # the same limit as attaching a file
+        if mime and len(out) > MAX_FILE_BYTES:
             raise AttachError(f"the clipboard image is larger than"
                               f" {MAX_FILE_BYTES // (1024 * 1024)} MB")
         if mime:
@@ -124,5 +124,5 @@ def data_url(mime: str, data: bytes) -> str:
 def render_text(name: str, text: str) -> str:
     """How a text attachment is shown to the model (and inlined in exports)."""
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
-    fence = "`" * max(3, longest + 1)     # longer than any backtick run in the text
+    fence = "`" * max(3, longest + 1)
     return f"[Attached file: {name}]\n{fence}\n{text}\n{fence}"

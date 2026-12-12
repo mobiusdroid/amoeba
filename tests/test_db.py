@@ -159,7 +159,6 @@ def test_delete_messages_and_backup(db, tmp_path):
     copy.close()
 
 
-# -- deleted data is really gone ------------------------------------------------------
 SECRETS = ("SECRETMSG", "secretmsg", "SECRETMEM", "SECRETCHAT")   # lowercase: search index
 
 
@@ -298,8 +297,6 @@ def test_upgrading_a_version_3_database_adds_input_history(tmp_path):
     assert d.inputs(chat) == ["typed"]
     d.close()
 
-
-# -- version 5: what only Open WebUI support used is cleared; nothing you use changes ------------
 
 PNG_BYTES = b"\x89PNG\r\n\x1a\n" + b"\x01" * 40
 SECRET_BRANCH = "ALTERNATE-BRANCH-TEXT-ONLY-IN-THE-STORED-ORIGINAL"

@@ -221,7 +221,7 @@ def confirm_replace(paths: list[Path]) -> bool:
     return ask_yes("Replace them? [y/N] ", default=False)
 
 
-HISTORY_KEEP = 1000     # Up-arrow entries kept per chat
+HISTORY_KEEP = 1000
 
 
 class ChatHistory(History):
@@ -233,14 +233,20 @@ class ChatHistory(History):
     stores them once the chat is saved, and they are gone if it never is.
 
     prompt_toolkit reloads the history at every prompt, so switch() takes effect at the
-    next one."""
+    next one.
+
+    Attributes:
+        session_only: With keep=False, the inputs typed in each chat, by chat id.
+        unsaved: The inputs typed in a new chat that isn't saved yet.
+        last: The id and text of the latest stored input, or None.
+    """
 
     def __init__(self, db: DB, chat_id: int | None, keep: bool = True):
         super().__init__()
         self.db, self.chat_id, self.keep = db, chat_id, keep
-        self.session_only: dict[int, list[str]] = {}    # keep=False: chat id -> inputs
-        self.unsaved: list[str] = []                    # typed in the chat not saved yet
-        self.last: tuple[int, str] | None = None        # (id, text) of the latest stored input
+        self.session_only: dict[int, list[str]] = {}
+        self.unsaved: list[str] = []
+        self.last: tuple[int, str] | None = None
 
     def switch(self, chat_id: int | None):
         self.chat_id = chat_id
@@ -328,19 +334,15 @@ class Repl:
             history=self.history,
             key_bindings=kb,
             multiline=True,
-            # Every line of your input starts with a cyan bar.
             prompt_continuation=lambda width, line, soft: [("class:arrow", "▌"),
                                                            ("", " " * (width - 1))],
-            # Words that don't fit at the end of a row move to the next row whole.
             input_processors=[WordWrapProcessor(
                 lambda: get_cwidth("".join(t for _, t, *_ in self.prompt_message())))],
             refresh_interval=0.5,   # keeps the background-compaction indicator current
-            # A bold cyan arrow (like the "you" label in /history) marks your messages;
-            # the text itself stays in the normal colour.
             style=Style.from_dict({"arrow": "ansicyan bold",
                                    "tags": "ansibrightblack"}),
         )
-        self.bg: dict | None = None   # background compaction: thread, cancel, status, result
+        self.bg: dict | None = None
         self.suggestion_count = len(db.suggestions())
         self.commands = {
             "help": self.cmd_help, "h": self.cmd_help, "?": self.cmd_help,
@@ -357,7 +359,6 @@ class Repl:
             "quit": self.cmd_quit, "exit": self.cmd_quit, "q": self.cmd_quit,
         }
 
-    # -- main loop ---------------------------------------------------------
     def run(self):
         self.banner()
         while True:
@@ -375,7 +376,7 @@ class Repl:
                 continue
             if stripped.lower() in ("exit", "quit") and not self.pending:
                 break
-            print()   # one blank line between the prompt and the response, and after it
+            print()
             command = stripped.startswith("/") and not stripped.startswith("//")
             saved = None if command else self.db.message_count(self.chat_id)
             try:
@@ -439,7 +440,6 @@ class Repl:
                 return
         handler(arg)
 
-    # -- background compaction -------------------------------------------------
     def start_background(self, chat_id: int, reason: str):
         cancel = threading.Event()
         state = {"chat_id": chat_id, "cancel": cancel, "status": "compacting…",
@@ -507,7 +507,6 @@ class Repl:
         if res.suggestions:
             print(dim(f"[{len(res.suggestions)} new memory suggestions: /review]"))
 
-    # -- display -----------------------------------------------------------
     def banner(self):
         for i, line in enumerate(AMOEBA_ART):
             print(green(line) + ("   " + bold("amoeba") if i == len(AMOEBA_ART) // 2 else ""))
@@ -542,7 +541,6 @@ class Repl:
         if last and msgs:
             if len(msgs) > last:
                 print(dim(f"  … {len(msgs) - last} earlier messages (/history to see more)"))
-            # Earlier preview messages are shortened; the latest one is always shown in full.
             for block, truncate in ((msgs[-last:-1], 1500), (msgs[-1:], None)):
                 if block:
                     print()
@@ -572,7 +570,6 @@ class Repl:
         """Text width of a reply: the terminal minus the reply margins."""
         return Wrapper(margin=self.cfg.reply_margin).width
 
-    # -- talking to the model ----------------------------------------------
     def stream(self, messages: list[dict], show: bool = True, **extra) -> StreamResult:
         res = StreamResult()
         status = Status()
@@ -658,7 +655,7 @@ class Repl:
             actual = (t.get("prompt_n") or 0) + (t.get("cache_n") or 0)
             self.est.calibrate(built.chars, built.images, actual)
             if self.cfg.show_stats:
-                print()   # a blank line between the reply and its stats
+                print()
                 print(dim(f"[prompt {t.get('prompt_n', 0):,} new + {t.get('cache_n', 0):,} cached tok"
                           f" in {(t.get('prompt_ms') or 0) / 1000:.1f}s · reply {t.get('predicted_n', 0):,} tok"
                           f" at {t.get('predicted_per_second') or 0:.1f} tok/s]"))
@@ -735,7 +732,6 @@ class Repl:
             return True
         return False
 
-    # -- chat commands -------------------------------------------------------
     def cmd_help(self, arg):
         print(HELP.rstrip())
 
@@ -908,7 +904,6 @@ class Repl:
             self.next_default = last["content"]
         print(dim("removed the last exchange; your message is back in the prompt"))
 
-    # -- attachments ---------------------------------------------------------
     def _add_pending(self, a: Attachment):
         if a.kind == "image" and self.client.vision() is False:
             print(yellow("! the server reports no vision support"))
@@ -949,7 +944,6 @@ class Repl:
         self.pending = []
         print(dim("pending attachments discarded"))
 
-    # -- memories --------------------------------------------------------------
     def cmd_remember(self, arg):
         chat_only = arg.startswith("-c ")
         content = arg[3:].strip() if chat_only else arg
@@ -1057,7 +1051,6 @@ class Repl:
                 saved += 1
         print(dim(f"saved {saved} memories"))
 
-    # -- misc ------------------------------------------------------------------
     def cmd_context(self, arg):
         if self.not_saved():
             return
@@ -1078,7 +1071,6 @@ class Repl:
             print(dim(f"auto-compaction at {round(self.cfg.compact_at * 100)}% · estimate"
                       f" {self.est.chars_per_token:.1f} chars/token"))
 
-    # -- summary / compaction ---------------------------------------------------
     def cmd_compact(self, arg):
         if not self.db.message_count(self.chat_id):
             print(dim("nothing to compact yet"))

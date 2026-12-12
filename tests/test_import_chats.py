@@ -58,8 +58,6 @@ def read(path):
     return chats, problems
 
 
-# -- the round trip ------------------------------------------------------------------------------
-
 def test_export_import_export_is_identical(tmp_path):
     a = DB(tmp_path / "a.db")
     full_chat(a)
@@ -96,8 +94,6 @@ def test_round_trip_keeps_what_amoeba_uses(tmp_path):
     assert atts[2]["data"] is None and atts[3]["data"] == PNG
     assert [m["uuid"] for m in msgs] == [m["uuid"] for m in a.messages(a.list_chats()[0]["id"])]
 
-
-# -- already present ---------------------------------------------------------------------------
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
@@ -180,8 +176,6 @@ def test_message_ids_already_used_get_new_ones(tmp_path):
     assert d.messages(new["id"])[0]["uuid"] != "m-1"
     assert d.messages(c)[0]["content"] == "existing"
 
-
-# -- plain OpenAI files ------------------------------------------------------------------------
 
 def test_plain_openai_chats_import(tmp_path):
     f = write_lines(tmp_path / "f.jsonl",
@@ -295,8 +289,6 @@ def test_attached_text_not_in_amoeba_form_is_kept_whole(tmp_path):
     assert m["files"] == [{"kind": "text", "name": "a.txt", "mime": "text/plain",
                            "text": "raw file body"}]
 
-
-# -- reading the file -----------------------------------------------------------------------------
 
 def test_bad_lines_are_reported_and_the_rest_imported(env, tmp_path, capsys):
     run, open_db, _ = env
@@ -464,7 +456,6 @@ def test_deep_nesting_is_a_problem_not_a_crash(tmp_path):
     assert len(chats) == 1 and len(problems) == 1
 
 
-
 # JSON can write half of a UTF-16 pair on its own; Python accepts it, the database can't store
 # it. Found only while writing, it stopped imports halfway (and --update had already deleted).
 LONE = r'{"id": "c2", "title": "t", "messages": [{"role": "user", "content": "hi"},' \
@@ -506,9 +497,6 @@ def test_update_with_lone_surrogates_keeps_the_chat(env, tmp_path, capsys):
     assert [m["content"] for m in open_db().messages(cid)] == [f"precious {i}" for i in range(3)]
     assert "isn't valid Unicode" in capsys.readouterr().err
 
-
-
-# Each chat is stored whole or not at all.
 
 def _failing_attachments(db, monkeypatch, exc):
     real = db.add_attachment
@@ -566,8 +554,6 @@ def test_a_failure_halfway_through_update_keeps_the_old_chat(tmp_path, monkeypat
         "mine", "my prompt", "my summary")
     assert db.search("precious")                              # the search index too
 
-
-# -- the command ----------------------------------------------------------------------------------
 
 def test_list_match_and_select(env, tmp_path, capsys):
     run, open_db, _ = env

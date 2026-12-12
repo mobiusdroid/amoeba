@@ -53,8 +53,6 @@ def event(content=None, reasoning=None) -> bytes:
     return b"data: " + json.dumps({"choices": [{"delta": delta}]}).encode() + b"\n\n"
 
 
-# -- /props ---------------------------------------------------------------------------------
-
 def test_endless_props_is_an_error_not_a_hang(small):
     body = Endless(b" " * KB, head=b'{"n_ctx": 1, "x": "')
     c = client_for(lambda req: httpx.Response(200, content=body))
@@ -83,8 +81,6 @@ def test_endless_props_error_body_is_cut_short(small):
     assert c.props_error.startswith("/props returned 500: eee") and len(c.props_error) < 600
     assert body.sent <= 5 * KB
 
-
-# -- streamed replies -----------------------------------------------------------------------
 
 def test_endless_line_stops_the_reply(small):
     body = Endless(b"a" * KB, head=b"data: ")

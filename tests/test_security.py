@@ -31,8 +31,6 @@ def mode(path) -> int:
     return stat.S_IMODE(path.stat().st_mode)
 
 
-# -- terminal escapes ------------------------------------------------------------------
-
 def test_safe_removes_control_characters_but_keeps_text():
     assert safe("a\tb\nc") == "a\tb\nc"
     assert safe("héllo ✓ 日本") == "héllo ✓ 日本"
@@ -56,8 +54,6 @@ def test_model_text_cannot_send_escapes(seq, template):
     if not template.startswith("```"):
         assert VERBATIM_START not in render(text)
 
-
-# -- file permissions ------------------------------------------------------------------
 
 def test_private_helpers(tmp_path):
     d = tmp_path / "new" / "dir"
@@ -121,8 +117,6 @@ def test_readable_config_with_key_warns(tmp_path, capsys):
     assert capsys.readouterr().err == ""
 
 
-# -- HTTP --------------------------------------------------------------------------------
-
 @pytest.mark.parametrize("url, local", [
     ("http://127.0.0.1:9931", True), ("http://localhost:8080", True),
     ("http://[::1]:80", True), ("http://127.5.0.1", True),
@@ -154,8 +148,6 @@ def test_local_server_skips_proxies_and_remote_http_warns(capsys, monkeypatch):
     assert capsys.readouterr().err == ""
 
 
-# -- invisible characters in code ----------------------------------------------------------
-
 @pytest.mark.parametrize("ch", ["‮", "⁦", "​", "‍", "⁠", "﻿",
                                 "­", "\U000e0041"])
 def test_hidden_characters_in_code_are_shown(ch):
@@ -170,8 +162,6 @@ def test_hidden_characters_outside_code_are_kept():
     assert family in render(f"my {family}")
     assert "⟨" not in render("normal text and `code`\n```\nplain code\n```")
 
-
-# -- characters that reorder text, everywhere ------------------------------------------------
 
 DIRECTION = [chr(c) for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A))]
 
@@ -225,8 +215,6 @@ def test_unencrypted_warning_is_shown_once_per_url(capsys):
     assert capsys.readouterr().err.count("unencrypted") == 1
 
 
-# -- Markdown export: names can't inject HTML or Markdown ------------------------------------
-
 def test_markdown_export_escapes_names_and_keeps_attachments_fenced(tmp_path):
     evil = '<img src=x onerror=alert(1)>'
     db = DB(tmp_path / "chat.db")
@@ -253,7 +241,6 @@ def test_markdown_export_escapes_names_and_keeps_attachments_fenced(tmp_path):
     assert "![pic\\](http://evil.example)" in md                # link syntax neutralised
 
 
-# -- attachment names ----------------------------------------------------------------
 CONTROL = re.compile(r"[\x00-\x08\x0b-\x1f\x7f-\x9f]")
 SGR = re.compile(r"\x1b\[[0-9;]*m")
 

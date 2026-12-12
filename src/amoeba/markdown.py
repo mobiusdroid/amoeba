@@ -113,37 +113,48 @@ class Renderer:
     """Feed text with feed(); call finish() at the end. Both return ANSI text to print.
 
     whole=True (used by render()): the text is all there already, so each code block is
-    highlighted in one pass when it closes instead of line by line."""
+    highlighted in one pass when it closes instead of line by line.
+
+    Attributes:
+        width: The width of --- rules; None means the terminal's, at most 80.
+        pending_code: With whole=True, the finished lines of the open code block.
+        code_line: The code line being received.
+        prefix: Characters held back at the start of a line until its kind is known.
+        fence_line: True inside a ``` line, which is printed when it ends.
+        fence_indent: The indentation of the opening fence, in columns.
+        heading: The heading level of the current line; 0 if it isn't one.
+        stars: The length of the pending run of '*'.
+        prev: The last character of visible text, used to decide what a '*' means.
+    """
 
     def __init__(self, width: int | None = None, code_theme: str = DEFAULT_CODE_THEME,
                  whole: bool = False):
-        self.width = width          # for --- rules (default: the terminal, at most 80)
+        self.width = width
         self.code_theme = code_theme
         self.whole = whole
-        self.pending_code: list[str] = []   # whole=True: finished lines of the open block
-        self.code_line: list[str] = []      # the code line being received
+        self.pending_code: list[str] = []
+        self.code_line: list[str] = []
         self.highlighter: CodeHighlighter | None = None
         self.out: list[str] = []
         self.line_start = True
-        self.prefix = ""            # held-back characters at the start of a line
-        self.fence_line = False     # inside a ``` line (printed when it ends)
+        self.prefix = ""
+        self.fence_line = False
         self.in_code_block = False
-        self.fence_indent = 0       # columns of indentation of the opening fence
-        self.heading = 0            # heading level of the current line
+        self.fence_indent = 0
+        self.heading = 0
         self.quote = False
         self.bold = self.italic = self.code = False
-        self.stars = 0              # pending run of '*'
+        self.stars = 0
         self.escape = False
-        self.prev = " "             # last character of visible text (for '*' rules)
+        self.prev = " "
         self.cur_sgr = ""
 
-    # -- output helpers ------------------------------------------------------------------
     def _sgr(self) -> str:
         codes = []
         if self.code:
-            codes.append("36")                      # cyan
+            codes.append("36")
         if self.heading:
-            codes += ["1", "35"]                    # bold magenta
+            codes += ["1", "35"]
         if self.bold:
             codes.append("1")
         if self.italic:
@@ -172,7 +183,7 @@ class Renderer:
     def _fence(self):
         """Print a finished ``` line (dimmed, as written)."""
         p, self.prefix, self.fence_line = self.prefix, "", False
-        if self.in_code_block:              # opening fence
+        if self.in_code_block:
             self.fence_indent = len(p) - len(p.lstrip(" "))
             lang = p.strip().lstrip("`").strip().split(" ")[0]
             self.highlighter = CodeHighlighter(lang, self.code_theme)
@@ -199,7 +210,6 @@ class Renderer:
         self.out.clear()
         return s
 
-    # -- public ----------------------------------------------------------------------
     def feed(self, text: str) -> str:
         for ch in safe(text):               # the text is untrusted: no control characters
             self._char(ch)
@@ -211,7 +221,7 @@ class Renderer:
         elif self.prefix:
             self._end_prefix(final=True)
         if self.in_code_block:
-            cut_short = not self.line_start   # a code line without its newline (or Ctrl+C)
+            cut_short = not self.line_start
             if cut_short:
                 self._end_code_line()
             self._flush_code(newline=not cut_short)
@@ -219,7 +229,6 @@ class Renderer:
         self._raw("")
         return self._take()
 
-    # -- line structure --------------------------------------------------------------
     def _char(self, ch: str):
         if self.fence_line:
             if ch == "\n":
@@ -272,7 +281,7 @@ class Renderer:
             self.heading = len(m.group(2))
             p = p[m.end():]
         elif m := _BULLET.match(p):
-            level = (len(m.group(1).expandtabs(4)) + 2) // 4   # 2-4 spaces = level 1
+            level = (len(m.group(1).expandtabs(4)) + 2) // 4
             self._raw(m.group(1) + "\x1b[2m" + _BULLETS[min(level, 2)] + RESET + " ")
             p = p[m.end():]
         elif m := _NUMBER.match(p):
@@ -300,7 +309,6 @@ class Renderer:
         self.line_start = True
         self.prev = " "
 
-    # -- inline ------------------------------------------------------------------------
     def _inline(self, ch: str):
         if self.in_code_block:
             self.code_line.append(ch)
