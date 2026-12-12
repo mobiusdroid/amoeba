@@ -365,6 +365,9 @@ touch your chats or need llama-server running. The most important ones are in
 `tests/test_context.py`: they check that each new turn leaves the earlier prompt
 byte-for-byte identical, which is what lets llama-server reuse its cache.
 
+[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) maps the code: what each module does, how a
+message travels to the server and back, and where to look when something breaks.
+
 ### Releasing
 
 Each change gets a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) as it
