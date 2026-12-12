@@ -36,13 +36,15 @@ export in an open format built on OpenAI's chat format.
 
 ## Installation
 
-Install a release as a command available everywhere (recommended):
+Install a release as a command available everywhere (recommended). Find the latest
+version on the [Releases page](https://github.com/mobiusdroid/amoeba/releases) and use its
+tag in place of `vX.Y.Z`:
 
 ```bash
 uv python install 3.11    # only if you don't have Python 3.11 or newer yet
 git clone https://github.com/mobiusdroid/amoeba.git
 cd amoeba
-git checkout v0.1.0       # the latest release, see the Releases page
+git checkout vX.Y.Z       # the release's tag, e.g. v0.1.0
 uv tool install . --force \
   -c <(uv export --frozen --no-dev --no-emit-project --no-hashes --quiet)
 amoeba --help
@@ -52,12 +54,14 @@ The `-c <(uv export …)` part installs exactly the dependency versions in `uv.l
 ones CI checks for known vulnerabilities. A plain `uv tool install` (or installing the
 wheel attached to a release) would pick the newest versions instead.
 
-To update to a newer release, run this in the `amoeba` folder, then run the
-`uv tool install` command above again:
+To update to a newer release, check the
+[Releases page](https://github.com/mobiusdroid/amoeba/releases) for its notes (a release
+that migrates the database can't be undone by going back to an older one). Then run this
+in the `amoeba` folder, and run the `uv tool install` command above again:
 
 ```bash
 git fetch --tags
-git checkout v0.2.0       # the release you want
+git checkout vX.Y.Z       # the release you want
 ```
 
 To remove it: `uv tool uninstall amoeba`. Your chats and config stay in
@@ -360,6 +364,28 @@ The tests use a throwaway database and a fake server (`tests/conftest.py`), so t
 touch your chats or need llama-server running. The most important ones are in
 `tests/test_context.py`: they check that each new turn leaves the earlier prompt
 byte-for-byte identical, which is what lets llama-server reuse its cache.
+
+### Releasing
+
+Each change gets a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) as it
+lands. Say so when a change migrates the database, since an older amoeba can't open it
+afterwards. To release, for example, 0.2.0:
+
+1. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [0.2.0] - YYYY-MM-DD`, add a new
+   empty `## [Unreleased]` above it, and update the compare links at the bottom.
+2. Set `version = "0.2.0"` in `pyproject.toml`, then run `uv lock`.
+3. Commit, then tag and push:
+
+   ```bash
+   git tag -a v0.2.0 -m "amoeba 0.2.0"
+   git push origin main v0.2.0
+   ```
+
+Pushing the tag runs `.github/workflows/release.yml`. It checks that the tag matches the
+version in `pyproject.toml`, runs the tests, builds the wheel and sdist, and creates the
+GitHub release with the changelog section as its notes. If it fails, delete the tag
+(`git push origin :refs/tags/v0.2.0` and `git tag -d v0.2.0`) and any half-made release,
+fix the problem and tag again.
 
 ## AI Disclosure
 
