@@ -13,6 +13,11 @@ PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
 
 @pytest.fixture
 def db(tmp_path):
+    """Provide a database in a temporary folder, closed after the test.
+
+    Yields:
+        The open database.
+    """
     d = DB(tmp_path / "chat.db")
     yield d
     d.close()
@@ -20,6 +25,11 @@ def db(tmp_path):
 
 @pytest.fixture
 def cfg(tmp_path):
+    """Provide default settings with the data folder in a temporary folder.
+
+    Returns:
+        The settings.
+    """
     return Config(data_dir=tmp_path)
 
 
@@ -31,7 +41,18 @@ def _clean_env(monkeypatch):
 
 
 def add_turns(db: DB, chat_id: int, n: int, size: int = 40, start: int = 0) -> list[int]:
-    """Add n user/assistant pairs; returns the message ids."""
+    """Add user/assistant message pairs to a chat.
+
+    Args:
+        db: The database.
+        chat_id: The chat.
+        n: How many pairs to add.
+        size: How many filler characters each message gets.
+        start: The number of the first pair, used in the messages' text.
+
+    Returns:
+        The ids of the added messages, in order.
+    """
     ids = []
     for i in range(start, start + n):
         ids.append(db.add_message(chat_id, "user", f"question {i} " + "q" * size))
@@ -40,6 +61,17 @@ def add_turns(db: DB, chat_id: int, n: int, size: int = 40, start: int = 0) -> l
 
 
 def add_image_message(db: DB, chat_id: int, text: str = "look at this", name: str = "img.png") -> int:
+    """Add a user message with a small PNG attached.
+
+    Args:
+        db: The database.
+        chat_id: The chat.
+        text: The message text.
+        name: The image's file name.
+
+    Returns:
+        The message's id.
+    """
     mid = db.add_message(chat_id, "user", text)
     db.add_attachment(mid, "image", name, "image/png", data=PNG)
     return mid
@@ -48,13 +80,35 @@ def add_image_message(db: DB, chat_id: int, text: str = "look at this", name: st
 class FakeClient:
     """Stands in for client.Client: records requests and replays scripted replies.
 
-    Each reply is either a string (streamed as content) or an Exception to raise."""
+    Each reply is either a string (streamed as content) or an Exception to raise.
+
+    Attributes:
+        replies: The replies still to give, in order; "" once they run out.
+        calls: Each request's messages and extra fields.
+    """
 
     def __init__(self, *replies):
+        """Create a client that gives these replies in order.
+
+        Args:
+            *replies: Strings to stream, or exceptions to raise.
+        """
         self.replies = list(replies)
         self.calls: list[dict] = []
 
     def stream_chat(self, messages, **extra):
+        """Record the request and stream the next scripted reply, as Client.stream_chat does.
+
+        Args:
+            messages: The request's messages.
+            **extra: Further request fields.
+
+        Yields:
+            A progress event, the reply in 7-character pieces, then a done event.
+
+        Raises:
+            Exception: The next reply, if it is an exception.
+        """
         self.calls.append({"messages": messages, **extra})
         reply = self.replies.pop(0) if self.replies else ""
         if isinstance(reply, Exception):
@@ -67,4 +121,9 @@ class FakeClient:
 
 @pytest.fixture
 def fake_client():
+    """Provide the FakeClient class, for tests to create clients with their own replies.
+
+    Returns:
+        FakeClient.
+    """
     return FakeClient

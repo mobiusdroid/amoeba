@@ -37,6 +37,14 @@ TTY = sys.stdout.isatty()
 
 
 def _style(code: str):
+    """Make a function that wraps text in an ANSI style, only when output is a terminal.
+
+    Args:
+        code: The SGR code, e.g. "31" for red.
+
+    Returns:
+        A function that takes text and returns it styled.
+    """
     return lambda s: f"\x1b[{code}m{s}\x1b[0m" if TTY else s
 
 
@@ -142,11 +150,21 @@ TITLE_PROMPT = (
 
 
 class Quit(Exception):
-    pass
+    """Raised by /quit to end the chat loop."""
 
 
 @dataclass
 class StreamResult:
+    """What a streamed reply returned.
+
+    Attributes:
+        text: The reply's text.
+        reasoning: The model's reasoning text.
+        info: The final event's "timings", "usage" and "finish_reason".
+        interrupted: Whether the user stopped the reply with Ctrl+C.
+        error: Why the request failed, or None.
+    """
+
     text: str = ""
     reasoning: str = ""
     info: dict = field(default_factory=dict)
@@ -155,18 +173,29 @@ class StreamResult:
 
 
 class Status:
-    """A transient one-line status (e.g. prompt progress) that disappears on output."""
+    """A transient one-line status (e.g. prompt progress) that disappears on output.
+
+    Attributes:
+        shown: Whether a status is on the screen now.
+    """
 
     def __init__(self):
+        """Create a status line with nothing shown."""
         self.shown = False
 
     def show(self, msg: str):
+        """Show a status, replacing the current one. Nothing is shown when output isn't a terminal.
+
+        Args:
+            msg: The status text.
+        """
         if TTY:
             sys.stdout.write("\r\x1b[K" + dim(msg))
             sys.stdout.flush()
             self.shown = True
 
     def clear(self):
+        """Remove the status from the screen, if one is shown."""
         if self.shown:
             sys.stdout.write("\r\x1b[K")
             sys.stdout.flush()
@@ -174,12 +203,27 @@ class Status:
 
 
 def collect_inline(text: str) -> tuple[str, list[tuple[Path, Attachment]], list[str]]:
-    """Find @path references to existing files. Returns the text with each attached
-    @path replaced by the file name, the (full path, attachment) pairs, and errors."""
+    """Find @path references to existing files and load them as attachments.
+
+    Args:
+        text: The message as typed.
+
+    Returns:
+        The text with each attached @path replaced by the file name, the (full path,
+        attachment) pairs, and the errors for files that couldn't be loaded.
+    """
     found: list[tuple[Path, Attachment]] = []
     errors: list[str] = []
 
     def attach(match):
+        """Load the file a @path match names, if it exists.
+
+        Args:
+            match: The @path match.
+
+        Returns:
+            The file name to put in the text, or the match unchanged if no file was attached.
+        """
         path = match.group(1)
         full = Path(os.path.expanduser(path))
         if not full.is_file():
@@ -195,7 +239,15 @@ def collect_inline(text: str) -> tuple[str, list[tuple[Path, Attachment]], list[
 
 
 def ask_yes(question: str, default: bool = True) -> bool:
-    """A y/n question; Enter gives the default, Ctrl+C or Ctrl+D mean no."""
+    """Ask a y/n question.
+
+    Args:
+        question: The question, with its [y/N] hint.
+        default: The answer Enter gives.
+
+    Returns:
+        True for yes; Ctrl+C or Ctrl+D mean no.
+    """
     try:
         answer = input(question).strip().lower()
     except (EOFError, KeyboardInterrupt):
@@ -205,9 +257,19 @@ def ask_yes(question: str, default: bool = True) -> bool:
 
 
 def confirm_replace(paths: list[Path]) -> bool:
-    """Ask before an export or backup replaces files that are already there (a typo or a
-    pasted "/export jsonl ~/.bashrc" would otherwise destroy them). True when nothing is
-    there or the answer is yes; Enter and no terminal mean no."""
+    """Ask before an export or backup replaces files that are already there.
+
+    A typo or a pasted "/export jsonl ~/.bashrc" would otherwise destroy them.
+
+    Args:
+        paths: The files that would be written.
+
+    Returns:
+        True when nothing is there or the answer is yes; Enter and no terminal mean no.
+
+    Raises:
+        UnsafeTarget: One of the paths is a symbolic link.
+    """
     there = existing(paths)
     if not there:
         return True
@@ -225,9 +287,11 @@ HISTORY_KEEP = 1000
 
 
 class ChatHistory(History):
-    """Up-arrow history of the current chat, kept in the database: deleting a chat deletes
-    what was typed in it, and deleting a message (/undo) deletes the input that sent it.
-    With input_history = false it is kept in memory for this session only.
+    """Up-arrow history of the current chat, kept in the database.
+
+    Deleting a chat deletes what was typed in it, and deleting a message (/undo) deletes
+    the input that sent it. With input_history = false it is kept in memory for this
+    session only.
 
     A new chat that isn't saved yet (chat_id None) keeps its inputs in memory; save()
     stores them once the chat is saved, and they are gone if it never is.
@@ -236,12 +300,21 @@ class ChatHistory(History):
     next one.
 
     Attributes:
+        chat_id: The current chat, or None for a new one that isn't saved yet.
+        keep: Whether inputs are kept in the database (input_history).
         session_only: With keep=False, the inputs typed in each chat, by chat id.
         unsaved: The inputs typed in a new chat that isn't saved yet.
         last: The id and text of the latest stored input, or None.
     """
 
     def __init__(self, db: DB, chat_id: int | None, keep: bool = True):
+        """Create the history for a chat.
+
+        Args:
+            db: The database.
+            chat_id: The current chat, or None for a new one.
+            keep: Keep inputs in the database for later sessions.
+        """
         super().__init__()
         self.db, self.chat_id, self.keep = db, chat_id, keep
         self.session_only: dict[int, list[str]] = {}
@@ -249,12 +322,21 @@ class ChatHistory(History):
         self.last: tuple[int, str] | None = None
 
     def switch(self, chat_id: int | None):
+        """Show another chat's history from the next prompt on.
+
+        Args:
+            chat_id: The chat, or None for a new one.
+        """
         self.chat_id = chat_id
         self.unsaved = []
         self.reload()
 
     def save(self, chat_id: int):
-        """The new chat was just saved as chat_id: keep what was typed in it."""
+        """Keep what was typed in the new chat, which was just saved.
+
+        Args:
+            chat_id: The id the new chat was saved as.
+        """
         entries, self.unsaved, self.chat_id = self.unsaved, [], chat_id
         if not self.keep:
             self.session_only[chat_id] = entries
@@ -268,6 +350,11 @@ class ChatHistory(History):
         self._loaded, self._loaded_strings, self.last = False, [], None
 
     def load_history_strings(self):
+        """Load the current chat's history for prompt_toolkit.
+
+        Returns:
+            The inputs, most recent first.
+        """
         if self.chat_id is None:
             return self.unsaved[::-1]
         if self.keep:
@@ -275,6 +362,11 @@ class ChatHistory(History):
         return self.session_only.get(self.chat_id, [])[::-1]
 
     def store_string(self, string: str):
+        """Store an input as the user sends it, keeping at most HISTORY_KEEP per chat.
+
+        Args:
+            string: The input.
+        """
         if self.chat_id is None:
             self.unsaved.append(string)
             del self.unsaved[:-HISTORY_KEEP]
@@ -288,29 +380,83 @@ class ChatHistory(History):
         self.db.trim_inputs(self.chat_id, HISTORY_KEEP)
 
     def link(self, typed: str, message_id: int):
-        """Tie the latest input to the message it sent, if `typed` is that input."""
+        """Tie the latest input to the message it sent, if `typed` is that input.
+
+        Args:
+            typed: The input as the user typed it.
+            message_id: The id of the message it sent.
+        """
         if self.last and self.last[1].rstrip() == typed:
             self.db.link_input(self.last[0], message_id)
             self.last = None
 
 
 def chat_history(cfg: Config, db: DB, chat_id: int | None) -> ChatHistory:
-    """With input_history = false, inputs stored by earlier sessions are deleted."""
+    """Create the Up-arrow history for the session.
+
+    With input_history = false, inputs stored by earlier sessions are deleted.
+
+    Args:
+        cfg: The settings: input_history is used.
+        db: The database.
+        chat_id: The chat to start in, or None for a new one.
+
+    Returns:
+        The history.
+    """
     if not cfg.input_history:
         db.delete_inputs()
     return ChatHistory(db, chat_id, keep=cfg.input_history)
 
 
 def _one_line(text: str, width: int = 70) -> str:
+    """Shorten text to one line for lists.
+
+    Args:
+        text: The text; control characters are removed.
+        width: The most characters to keep.
+
+    Returns:
+        The text with its whitespace collapsed, cut with "…" if it is too long.
+    """
     text = " ".join(safe(text).split())
     return text if len(text) <= width else text[: width - 1] + "…"
 
 
 class Repl:
+    """The interactive chat: the prompt loop and its /commands.
+
+    Attributes:
+        cfg: The settings.
+        db: The database.
+        client: The server connection.
+        chat_id: The current chat, or None for a new one that isn't saved yet.
+        draft: The new chat's title and system prompt, used when it is saved.
+        est: The token estimator, calibrated as replies come in.
+        markdown: Whether replies are rendered as Markdown.
+        pending: Attachments to send with the next message.
+        next_default: Text to put in the next prompt, e.g. a message that wasn't sent.
+        history: The Up-arrow history.
+        session: The prompt_toolkit session.
+        bg: The background compaction's thread, cancel event, status, result, chat and
+            reason; None if none is running or waiting to be reported.
+        suggestion_count: How many memory suggestions wait for /review.
+        commands: The handler for each command name.
+    """
+
     def __init__(self, cfg: Config, db: DB, client: Client, chat_id: int | None,
                  title: str = "", system_prompt: str | None = None):
-        """chat_id None: a new chat, saved (with this title and system prompt) when the
-        first message is sent."""
+        """Set up the chat session.
+
+        Args:
+            cfg: The settings.
+            db: The database.
+            client: The server connection.
+            chat_id: The chat to open; None for a new chat, saved (with this title and system
+                prompt) when the first message is sent.
+            title: The new chat's title.
+            system_prompt: The new chat's system prompt; None to use the config's.
+        """
         self.cfg, self.db, self.client = cfg, db, client
         self.chat_id = chat_id
         self.draft = {"title": title, "system_prompt": system_prompt}
@@ -323,10 +469,20 @@ class Repl:
 
         @kb.add("enter")
         def _submit(event):
+            """Send the input when Enter is pressed.
+
+            Args:
+                event: The key press.
+            """
             event.current_buffer.validate_and_handle()
 
         @kb.add("escape", "enter")
         def _newline(event):
+            """Insert a new line when Alt+Enter (or Esc, Enter) is pressed.
+
+            Args:
+                event: The key press.
+            """
             event.current_buffer.insert_text("\n")
 
         self.history = chat_history(cfg, db, chat_id)
@@ -360,6 +516,11 @@ class Repl:
         }
 
     def run(self):
+        """Run the chat loop until the user quits.
+
+        Commands and messages that fail are reported and the session goes on. A running
+        background compaction is cancelled on the way out.
+        """
         self.banner()
         while True:
             try:
@@ -402,6 +563,14 @@ class Repl:
             self.bg["thread"].join(timeout=5)
 
     def report_error(self, e: Exception, command: str | None, unsaved: bool, typed: str):
+        """Report a command or message that failed.
+
+        Args:
+            e: The error.
+            command: The command that failed, or None for a message.
+            unsaved: Whether the message wasn't stored; it is then put back in the prompt.
+            typed: The input as the user typed it.
+        """
         what = f"{safe(command)} failed" if command else "sending failed"
         detail = str(e) or e.__class__.__name__
         print(red(f"! {what}: {safe(detail)}"))
@@ -412,6 +581,11 @@ class Repl:
             print(dim("your message is saved; /retry to try again"))
 
     def prompt_message(self) -> FormattedText:
+        """Build the prompt, with tags for compaction, memory suggestions and attachments.
+
+        Returns:
+            The prompt's formatted text.
+        """
         tags = []
         if self.bg:
             tags.append(self.bg["status"] if self.bg["thread"].is_alive() else "compaction finished")
@@ -428,6 +602,13 @@ class Repl:
                               "forget"}
 
     def dispatch(self, line: str):
+        """Run a /command.
+
+        Commands that change the chat first wait for a running background compaction.
+
+        Args:
+            line: The input line, starting with '/'.
+        """
         m = re.match(r"/(\S+)\s*(.*)", line, re.S)
         name, arg = m.group(1).lower(), m.group(2).strip()
         handler = self.commands.get(name)
@@ -436,20 +617,35 @@ class Repl:
             return
         if name not in self.SAFE_DURING_BACKGROUND and not (name == "summary" and not arg) \
                 and name not in ("quit", "exit", "q"):
-            if not self.wait_background():
-                return
+            self.wait_background()
         handler(arg)
 
     def start_background(self, chat_id: int, reason: str):
+        """Start compacting a chat in a background thread.
+
+        Args:
+            chat_id: The chat to compact.
+            reason: Why, shown to the user (e.g. "context 87% full").
+        """
         cancel = threading.Event()
         state = {"chat_id": chat_id, "cancel": cancel, "status": "compacting…",
                  "result": None, "reason": reason}
         n_ctx = self.client.n_ctx()
 
         def set_status(text: str):
+            """Set the status shown in the prompt.
+
+            Args:
+                text: The status.
+            """
             state["status"] = text
 
         def work():
+            """Compact the chat, then warm the server's cache for the next turn.
+
+            It uses its own database connection and client. Errors become the result instead of
+            ending the thread.
+            """
             db, client = DB(self.cfg.db_path), Client(self.cfg)
             try:
                 res = compaction.run(self.cfg, db, client, chat_id, self.est, n_ctx,
@@ -471,11 +667,14 @@ class Repl:
         print(dim(f"[{reason}: compacting in the background. Keep reading or typing; "
                   "your next message waits for it if it isn't done]"))
 
-    def wait_background(self) -> bool:
-        """Block until the background compaction is done. False if the user gave up waiting."""
+    def wait_background(self):
+        """Block until the background compaction is done; Ctrl+C cancels it.
+
+        Its result is reported afterwards.
+        """
         if not self.bg or not self.bg["thread"].is_alive():
             self.report_background()
-            return True
+            return
         status = Status()
         try:
             while self.bg["thread"].is_alive():
@@ -488,9 +687,12 @@ class Repl:
         finally:
             status.clear()
         self.report_background()
-        return True
 
     def report_background(self):
+        """Report a finished background compaction and clear it.
+
+        Nothing happens while one is still running.
+        """
         if not self.bg or self.bg["thread"].is_alive():
             return
         res, chat_id = self.bg["result"], self.bg["chat_id"]
@@ -508,6 +710,7 @@ class Repl:
             print(dim(f"[{len(res.suggestions)} new memory suggestions: /review]"))
 
     def banner(self):
+        """Print the start screen: logo, server details and the current chat."""
         for i, line in enumerate(AMOEBA_ART):
             print(green(line) + ("   " + bold("amoeba") if i == len(AMOEBA_ART) // 2 else ""))
         print()
@@ -531,6 +734,12 @@ class Repl:
         print(dim("Enter sends · Alt+Enter new line · /help for commands"))
 
     def show_chat(self, last: int = 2):
+        """Print the current chat's title and its last messages.
+
+        Args:
+            last: How many messages to show; earlier ones are shortened, the latest is shown in
+                full.
+        """
         if self.chat_id is None:
             print(bold(safe(self.draft["title"]) or "New chat")
                   + dim(" · saved when you send the first message · /list and /open for earlier chats"))
@@ -547,6 +756,12 @@ class Repl:
                     self.print_messages(block, truncate=truncate)
 
     def print_messages(self, msgs, truncate: int | None = None):
+        """Print messages from the current chat as history.
+
+        Args:
+            msgs: The message rows.
+            truncate: Shorten messages longer than this many characters; None for no limit.
+        """
         atts = self.db.attachments_for_chat(self.chat_id)
         for i, m in enumerate(msgs):
             if i:
@@ -567,10 +782,26 @@ class Repl:
             print(content)
 
     def reply_width(self) -> int:
-        """Text width of a reply: the terminal minus the reply margins."""
+        """Get the text width of a reply: the terminal minus the reply margins.
+
+        Returns:
+            The width in columns.
+        """
         return Wrapper(margin=self.cfg.reply_margin).width
 
     def stream(self, messages: list[dict], show: bool = True, **extra) -> StreamResult:
+        """Send messages to the model and print the reply as it streams in.
+
+        Ctrl+C stops the reply; what arrived so far is kept.
+
+        Args:
+            messages: The request's messages.
+            show: Print the reply; if False only a status line is shown.
+            **extra: Further request fields, such as max_tokens.
+
+        Returns:
+            The reply, with how it ended.
+        """
         res = StreamResult()
         status = Status()
         text, reasoning = [], []
@@ -629,6 +860,11 @@ class Repl:
         return res
 
     def context(self):
+        """Build the prompt for the current chat and report trimming and notes.
+
+        Returns:
+            The built prompt.
+        """
         built = build(self.cfg, self.db, self.chat_id, self.client.n_ctx(), self.est)
         if built.dropped_now:
             later = (" they will be added to the summary after this reply;" if self.cfg.auto_compact
@@ -640,6 +876,10 @@ class Repl:
         return built
 
     def generate(self):
+        """Get the model's reply to the current chat, store it and print timing stats.
+
+        A compaction is started afterwards if the context is nearly full.
+        """
         built = self.context()
         res = self.stream(built.messages)
         if res.text or res.reasoning:
@@ -665,7 +905,12 @@ class Repl:
             self.maybe_compact(built, used)
 
     def maybe_compact(self, built, used_tokens: int):
-        """Start a background compaction when the context is nearly full (or has a gap)."""
+        """Start a background compaction when the context is nearly full (or has a gap).
+
+        Args:
+            built: The prompt that was just sent.
+            used_tokens: The tokens the prompt and reply took.
+        """
         if not self.cfg.auto_compact or (self.bg and self.bg["thread"].is_alive()):
             return
         if built.gap:
@@ -675,14 +920,30 @@ class Repl:
             self.start_background(self.chat_id, f"context {pct}% full")
 
     def ask_side_question(self, instruction: str, **extra) -> StreamResult:
-        """Ask about the chat without saving anything. Reuses the cached prompt prefix."""
+        """Ask about the chat without saving anything. Reuses the cached prompt prefix.
+
+        Args:
+            instruction: The question, added as a last user message.
+            **extra: Further request fields, such as max_tokens.
+
+        Returns:
+            The reply, which isn't printed.
+        """
         built = self.context()
         msgs = merge_same_role(built.messages + [{"role": "user", "content": instruction}])
         return self.stream(msgs, show=False, **extra)
 
     def send(self, text: str, typed: str | None = None):
-        """typed: the input as the user wrote it (e.g. with the leading '//'), for putting
-        back into the prompt if the message isn't sent."""
+        """Send a message with its attachments and get the reply.
+
+        Files named with @path are listed and only sent after a yes. A new chat is saved
+        first, and a chat without a title gets one from the message.
+
+        Args:
+            text: The message.
+            typed: The input as the user wrote it (e.g. with the leading '//'), for putting back
+                into the prompt if the message isn't sent.
+        """
         sent_text, found, errors = collect_inline(text)
         for e in errors:
             print(red(f"! {safe(e)}"))
@@ -726,26 +987,53 @@ class Repl:
         self.history.save(self.chat_id)
 
     def not_saved(self, what: str = "nothing in this chat yet") -> bool:
-        """True (after saying so) if the current chat is a new one that isn't saved yet."""
+        """Check whether the current chat is a new one that isn't saved yet, saying so if it is.
+
+        Args:
+            what: What to print if it isn't saved.
+
+        Returns:
+            True if it isn't saved.
+        """
         if self.chat_id is None:
             print(dim(what))
             return True
         return False
 
     def cmd_help(self, arg):
+        """/help: print the list of commands.
+
+        Args:
+            arg: The text after the command name. Ignored.
+        """
         print(HELP.rstrip())
 
     def switch(self, chat_id: int | None, title: str = ""):
-        """Go to a saved chat, or with None to a new one (not saved until its first message)."""
+        """Go to a saved chat, or with None to a new one (not saved until its first message).
+
+        Args:
+            chat_id: The chat, or None for a new one.
+            title: The new chat's title.
+        """
         self.chat_id = chat_id
         self.draft = {"title": title, "system_prompt": None}
         self.history.switch(chat_id)
         self.show_chat(last=2)
 
     def cmd_new(self, arg):
+        """/new [title]: start a new chat.
+
+        Args:
+            arg: The text after the command name. The new chat's title.
+        """
         self.switch(None, arg)
 
     def cmd_list(self, arg):
+        """/list [n]: list recent chats.
+
+        Args:
+            arg: The text after the command name. How many to list; 20 if it isn't a number.
+        """
         rows = self.db.list_chats(int(arg) if arg.isdigit() else 20)
         if self.chat_id is None:
             print(f"* {'new':<5} {dim('(not saved yet)')}"
@@ -758,6 +1046,14 @@ class Repl:
                   f"{safe(c['title']) or '(untitled)'}")
 
     def resolve_chat(self, arg: str):
+        """Find a chat by number or by part of its title, saying so if there isn't exactly one.
+
+        Args:
+            arg: A chat number (with or without '#') or text in its title.
+
+        Returns:
+            The chat's row, or None.
+        """
         arg = arg.strip().lstrip("#")
         if arg.isdigit():
             chat = self.db.get_chat(int(arg))
@@ -776,6 +1072,11 @@ class Repl:
         return None
 
     def cmd_open(self, arg):
+        """/open <id|title>: switch to another chat; without an argument, list chats.
+
+        Args:
+            arg: The text after the command name.
+        """
         if not arg:
             return self.cmd_list("")
         chat = self.resolve_chat(arg)
@@ -783,6 +1084,11 @@ class Repl:
             self.switch(chat["id"])
 
     def cmd_rename(self, arg):
+        """/rename <title>: rename the current chat.
+
+        Args:
+            arg: The text after the command name. The new title.
+        """
         if not arg:
             print(dim("usage: /rename <new title>"))
             return
@@ -794,6 +1100,11 @@ class Repl:
         print(dim(f"renamed to {arg!r}"))
 
     def cmd_title(self, arg):
+        """/title [text]: let the model title the chat, or set the title to text.
+
+        Args:
+            arg: The text after the command name.
+        """
         if arg:
             return self.cmd_rename(arg)
         if not self.db.message_count(self.chat_id):
@@ -806,6 +1117,11 @@ class Repl:
             print(dim(f"titled {safe(title[:80])!r}"))
 
     def cmd_delete(self, arg):
+        """/delete [id|title]: delete a chat after asking (default: the current one).
+
+        Args:
+            arg: The text after the command name.
+        """
         if not arg and self.not_saved("this chat isn't saved yet; nothing to delete"):
             return
         chat = self.resolve_chat(arg) if arg else self.db.get_chat(self.chat_id)
@@ -821,6 +1137,11 @@ class Repl:
             self.switch(None)
 
     def cmd_search(self, arg):
+        """/search <words>: find messages with all the words, in all chats.
+
+        Args:
+            arg: The text after the command name.
+        """
         if not arg:
             print(dim("usage: /search <words>"))
             return
@@ -832,6 +1153,11 @@ class Repl:
                   f"{dim(r['role'] + ':')} {_one_line(r['snippet'], 90)}")
 
     def cmd_history(self, arg):
+        """/history [n]: show the current chat's last messages.
+
+        Args:
+            arg: The text after the command name. How many to show; 10 if it isn't a number.
+        """
         if self.not_saved():
             return
         msgs = self.db.messages(self.chat_id)
@@ -839,6 +1165,12 @@ class Repl:
         self.print_messages(msgs[-n:])
 
     def cmd_system(self, arg):
+        """/system [text|-|none]: show or set the current chat's system prompt.
+
+        Args:
+            arg: The text after the command name. Empty to show it; "-" for the
+                config's; "none" for no system prompt.
+        """
         chat = self.draft if self.chat_id is None else self.db.get_chat(self.chat_id)
         if not arg:
             if chat["system_prompt"] is None:
@@ -855,6 +1187,17 @@ class Repl:
         print(dim("system prompt updated (the next reply reprocesses the full prompt)"))
 
     def editor(self, initial: str = "", suffix: str = ".md") -> str | None:
+        """Let the user edit text in their editor.
+
+        The editor is cfg.editor, $VISUAL or $EDITOR, else nano, vim or vi.
+
+        Args:
+            initial: The text to start from.
+            suffix: The temporary file's extension, for the editor's syntax highlighting.
+
+        Returns:
+            The edited text, or None if the editor exited with an error.
+        """
         editor = self.cfg.editor or os.environ.get("VISUAL") or os.environ.get("EDITOR")
         if not editor:
             editor = next((e for e in ("nano", "vim", "vi") if subprocess.run(
@@ -871,12 +1214,22 @@ class Repl:
             os.unlink(path)
 
     def cmd_edit(self, arg):
+        """/edit [text]: compose a message in the editor and send it.
+
+        Args:
+            arg: The text after the command name. The text to start from.
+        """
         text = self.editor(arg)
         if text and text.strip():
             print(cyan("you ") + dim(f"({len(text):,} chars from editor)"))
             self.send(text.rstrip())
 
     def cmd_retry(self, arg):
+        """/retry: regenerate the last reply.
+
+        Args:
+            arg: The text after the command name. Ignored.
+        """
         msgs = self.db.messages(self.chat_id)
         if msgs and msgs[-1]["role"] == "assistant":
             self.db.delete_message(msgs[-1]["id"])
@@ -887,6 +1240,11 @@ class Repl:
         self.generate()
 
     def cmd_undo(self, arg):
+        """/undo: remove the last exchange; its text and attachments go back to the prompt.
+
+        Args:
+            arg: The text after the command name. Ignored.
+        """
         msgs = self.db.messages(self.chat_id)
         if not msgs:
             print(dim("nothing to undo"))
@@ -905,12 +1263,22 @@ class Repl:
         print(dim("removed the last exchange; your message is back in the prompt"))
 
     def _add_pending(self, a: Attachment):
+        """Queue an attachment for the next message.
+
+        Args:
+            a: The attachment.
+        """
         if a.kind == "image" and self.client.vision() is False:
             print(yellow("! the server reports no vision support"))
         self.pending.append(a)
         print(dim(f"[attached {a.describe()} — sent with your next message]"))
 
     def cmd_file(self, arg):
+        """/file <path>...: attach text, code or PDF files to the next message.
+
+        Args:
+            arg: The text after the command name. The paths, quoted as in a shell.
+        """
         if not arg:
             print(dim("usage: /file <path> [path...]"))
             return
@@ -921,6 +1289,12 @@ class Repl:
                 print(red(f"! {safe(str(e))}"))
 
     def cmd_image(self, arg):
+        """/image [path]...: attach image files, or the clipboard image, to the next message.
+
+        Args:
+            arg: The text after the command name. The paths, quoted as in a shell;
+                empty for the clipboard.
+        """
         try:
             if not arg:
                 self._add_pending(att.from_clipboard())
@@ -935,16 +1309,31 @@ class Repl:
             print(red(f"! {safe(str(e))}"))
 
     def cmd_pending(self, arg):
+        """/pending: list the attachments waiting for the next message.
+
+        Args:
+            arg: The text after the command name. Ignored.
+        """
         if not self.pending:
             print(dim("no pending attachments"))
         for i, a in enumerate(self.pending, 1):
             print(f"  {i}. {a.describe()}")
 
     def cmd_drop(self, arg):
+        """/drop: discard the pending attachments.
+
+        Args:
+            arg: The text after the command name. Ignored.
+        """
         self.pending = []
         print(dim("pending attachments discarded"))
 
     def cmd_remember(self, arg):
+        """/remember [-c] <text>: save a memory for every chat, or with -c for this chat only.
+
+        Args:
+            arg: The text after the command name.
+        """
         chat_only = arg.startswith("-c ")
         content = arg[3:].strip() if chat_only else arg
         if not content:
@@ -958,6 +1347,11 @@ class Repl:
         print(dim(f"remembered (#{mid}{', this chat only' if chat_only else ''})"))
 
     def cmd_memories(self, arg):
+        """/memories [edit]: list the memories, or edit them in the editor.
+
+        Args:
+            arg: The text after the command name.
+        """
         if arg == "edit":
             return self.edit_memories()
         mems = self.db.memories(self.chat_id)
@@ -970,6 +1364,7 @@ class Repl:
             print(f"{label}{scope} {body}")
 
     def edit_memories(self):
+        """Add, change or delete memories in the editor; deletions are confirmed first."""
         mems = self.db.memories(self.chat_id)
         lines = ["# Each memory starts with a line '=== <id>'. Add new ones under '=== new'.",
                  "# Append ' chat' to the marker to scope a new memory to this chat only."
@@ -1018,6 +1413,11 @@ class Repl:
         print(dim(f"memories: {added} added, {changed} changed, {len(removed)} forgotten"))
 
     def cmd_forget(self, arg):
+        """/forget <id>...: delete memories by number.
+
+        Args:
+            arg: The text after the command name. The numbers, e.g. "3 7" or "#3,#7".
+        """
         ids = [int(x.lstrip("#")) for x in arg.replace(",", " ").split() if x.lstrip("#").isdigit()]
         if not ids:
             print(dim("usage: /forget <id> [id...]   (see /memories)"))
@@ -1025,6 +1425,11 @@ class Repl:
             print(dim(f"forgot #{i}") if self.db.delete_memory(i) else red(f"no memory #{i}"))
 
     def cmd_distill(self, arg):
+        """/distill: let the model suggest memories from the chat, saving the ones approved.
+
+        Args:
+            arg: The text after the command name. Ignored.
+        """
         if not self.db.message_count(self.chat_id):
             print(dim("nothing to distill yet"))
             return
@@ -1052,6 +1457,11 @@ class Repl:
         print(dim(f"saved {saved} memories"))
 
     def cmd_context(self, arg):
+        """/context [reset]: show context usage, or send the full history again.
+
+        Args:
+            arg: The text after the command name.
+        """
         if self.not_saved():
             return
         if arg == "reset":
@@ -1072,17 +1482,35 @@ class Repl:
                       f" {self.est.chars_per_token:.1f} chars/token"))
 
     def cmd_compact(self, arg):
+        """/compact: compact the current chat now, in the background.
+
+        Args:
+            arg: The text after the command name. Ignored.
+        """
         if not self.db.message_count(self.chat_id):
             print(dim("nothing to compact yet"))
             return
         self.start_background(self.chat_id, "/compact")
 
     def _summary_coverage(self, chat) -> tuple[int, int]:
+        """Count the messages the chat's summary covers.
+
+        Args:
+            chat: The chat's row.
+
+        Returns:
+            The messages covered, and the chat's total.
+        """
         msgs = self.db.messages(self.chat_id)
         upto = chat["summary_upto_id"] or 0
         return sum(1 for m in msgs if m["id"] <= upto), len(msgs)
 
     def cmd_summary(self, arg):
+        """/summary [edit|clear]: show, edit or remove the current chat's summary.
+
+        Args:
+            arg: The text after the command name.
+        """
         if self.not_saved():
             return
         chat = self.db.get_chat(self.chat_id)
@@ -1124,6 +1552,11 @@ class Repl:
         print(wrap(summary, margin=self.cfg.reply_margin) if TTY else summary)
 
     def cmd_review(self, arg):
+        """/review: go through the memory suggestions, saving, editing or discarding each.
+
+        Args:
+            arg: The text after the command name. Ignored.
+        """
         rows = self.db.suggestions()
         if not rows:
             print(dim("no memory suggestions"))
@@ -1151,6 +1584,11 @@ class Repl:
         print(dim(f"{self.suggestion_count} suggestions left"))
 
     def cmd_export(self, arg):
+        """/export [fmt] [path]: export the current chat as markdown (default) or jsonl.
+
+        Args:
+            arg: The text after the command name.
+        """
         parts = shlex.split(arg)
         fmt = parts[0] if parts else "markdown"
         if self.not_saved("nothing to export yet"):
@@ -1168,6 +1606,11 @@ class Repl:
         print(dim(f"exported to {safe(str(out.resolve()))}"))
 
     def cmd_info(self, arg):
+        """/info: show server, model, config and database details.
+
+        Args:
+            arg: The text after the command name. Ignored.
+        """
         self.client.props(refresh=True)
         print(f"server   {self.cfg.server_url}"
               + (red(f"  ! {safe(self.client.props_error)}") if self.client.props_error else ""))
@@ -1181,4 +1624,12 @@ class Repl:
         print(f"chat     {'new (not saved yet)' if self.chat_id is None else f'#{self.chat_id}'}")
 
     def cmd_quit(self, arg):
+        """/quit: leave amoeba.
+
+        Args:
+            arg: The text after the command name. Ignored.
+
+        Raises:
+            Quit: Always.
+        """
         raise Quit

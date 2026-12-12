@@ -40,8 +40,15 @@ _DIRECTION = re.compile("[\u202a-\u202e\u2066-\u2069]")
 
 
 def when(ts) -> str:
-    """A stored time as shown in lists and history; "?" if it can't be shown as a date (a
-    bad value must not stop the list or the chat from showing)."""
+    """Format a stored time as shown in lists and history.
+
+    Args:
+        ts: A Unix timestamp, or any stored value.
+
+    Returns:
+        The time as "YYYY-MM-DD HH:MM", or "?" if it can't be shown as a date (a bad value
+        must not stop the list or the chat from showing).
+    """
     try:
         return datetime.fromtimestamp(ts).strftime("%Y-%m-%d %H:%M")
     except (ValueError, OverflowError, OSError, TypeError):
@@ -49,8 +56,17 @@ def when(ts) -> str:
 
 
 def safe(text) -> str:
-    """Untrusted text made safe to print: control characters removed, and characters that
-    change the text direction shown as visible markers."""
+    """Make untrusted text safe to print.
+
+    Control characters are removed, and characters that change the text direction are shown
+    as visible markers.
+
+    Args:
+        text: The text; None and "" give "".
+
+    Returns:
+        The cleaned text.
+    """
     if not text:
         return text or ""
     return _DIRECTION.sub(lambda m: f"⟨U+{ord(m.group()):04X}⟩", _CONTROL.sub("", text))
@@ -65,25 +81,38 @@ _HANG = re.compile(r"( *)([•◦▪] |\d{1,3}[.)] |│ )?")
 
 
 def _columns() -> int:
+    """Get the terminal's width, at least 20 columns (80 if it can't be found).
+
+    Returns:
+        The width in columns.
+    """
     return max(shutil.get_terminal_size((80, 24)).columns, 20)
 
 
 class Wrapper:
-    """feed() text (may contain ANSI style codes); returns what can be printed now.
-    Call finish() at the end for whatever is still held back.
+    """Word-wrap streamed text so words that reach the right edge move to the next line whole.
+
+    feed() text (may contain ANSI style codes); it returns what can be printed now. Call
+    finish() at the end for whatever is still held back.
 
     Attributes:
+        width: The width available for text, inside the margins.
         bol: True while nothing is printed on the current line yet, not even the margin.
         col: The visible column on the current line.
         head: The first visible characters of the line, used to indent wrapped lines.
         word: The current word, as characters and style codes.
         space: The spaces (and style codes) before the current word.
         esc: A partial escape sequence, or None.
+        verbatim: True between VERBATIM_START and VERBATIM_END.
     """
 
     def __init__(self, width: int | None = None, margin: int = 0):
-        """width: total line width (default: the terminal's). margin: blank columns kept
-        on both the left and the right, inside that width."""
+        """Create a wrapper.
+
+        Args:
+            width: The total line width; the terminal's if None.
+            margin: Blank columns kept on both the left and the right, inside that width.
+        """
         self.fixed_width = width
         self.margin = max(margin, 0)
         self.width = self._text_width()
@@ -99,6 +128,14 @@ class Wrapper:
         self.out: list[str] = []
 
     def feed(self, text: str) -> str:
+        """Wrap more text.
+
+        Args:
+            text: The text, which may contain ANSI style codes and verbatim markers.
+
+        Returns:
+            What can be printed now; the word still being received is held back.
+        """
         for ch in text:
             self._char(ch)
         s = "".join(self.out)
@@ -106,6 +143,11 @@ class Wrapper:
         return s
 
     def finish(self) -> str:
+        """Flush whatever is still held back at the end of the text.
+
+        Returns:
+            The rest of the wrapped text.
+        """
         if self.esc:
             self._code(self.esc)
             self.esc = None
@@ -117,16 +159,32 @@ class Wrapper:
         return s
 
     def _text_width(self) -> int:
+        """Work out the text width and the margin padding for the current terminal width.
+
+        The margin shrinks so that at least 20 columns are left for text. Sets pad.
+
+        Returns:
+            The width available for text.
+        """
         total = self.fixed_width or _columns()
         margin = min(self.margin, max((total - 20) // 2, 0))
         self.pad = " " * margin
         return total - 2 * margin
 
     def _code(self, code: str):
-        """Zero-width text (style codes): kept in order with the text around it."""
+        """Hold zero-width text (style codes) in order with the text around it.
+
+        Args:
+            code: The style code or control character.
+        """
         (self.word if self.word else self.space).append(code)
 
     def _char(self, ch: str):
+        """Take one character of input.
+
+        Args:
+            ch: The character.
+        """
         if self.verbatim:
             if ch == VERBATIM_END:
                 self.verbatim = False
@@ -176,12 +234,23 @@ class Wrapper:
             self.word_w += w
 
     def _indent(self) -> tuple[str, int]:
+        """Work out the hanging indent for a wrapped line from the start of the current line.
+
+        A bullet or number is replaced by spaces, so wrapped lines line up with its text; a
+        quote bar is repeated.
+
+        Returns:
+            The indent and its width; nothing if it would take more than half the width.
+        """
         m = _HANG.match(self.head)
         spaces, mark = m.group(1), m.group(2) or ""
         indent = spaces + ("│ " if mark == "│ " else " " * len(mark))
         return (indent, len(indent)) if len(indent) <= self.width // 2 else ("", 0)
 
     def _end_word(self):
+        """Output the current word with the spaces before it, moving it to a new line if it
+        doesn't fit.
+        """
         if not self.word:
             return
         end = self.col + self.space_w + self.word_w
@@ -205,6 +274,16 @@ class Wrapper:
 
 
 def wrap(text: str, width: int | None = None, margin: int = 0) -> str:
+    """Word-wrap a whole text.
+
+    Args:
+        text: The text, which may contain ANSI style codes.
+        width: The total line width; the terminal's if None.
+        margin: Blank columns kept on both the left and the right.
+
+    Returns:
+        The wrapped text.
+    """
     w = Wrapper(width, margin)
     return w.feed(text) + w.finish()
 
@@ -212,13 +291,29 @@ def wrap(text: str, width: int | None = None, margin: int = 0) -> str:
 class WordWrapProcessor(Processor):
     """Input processor: a word that doesn't fit at the end of a row starts the next row.
 
-    prefix_width returns the width of the prompt (and of the continuation prefix, which
-    PromptSession makes the same width) that takes up the start of every row."""
+    Attributes:
+        prefix_width: Returns the width of the prompt (and of the continuation prefix,
+            which PromptSession makes the same width) that takes up the start of every row.
+    """
 
     def __init__(self, prefix_width: Callable[[], int]):
+        """Create the processor.
+
+        Args:
+            prefix_width: Returns the width of the prompt at the start of every row.
+        """
         self.prefix_width = prefix_width
 
     def apply_transformation(self, ti: TransformationInput) -> Transformation:
+        """Pad the displayed input so words that don't fit move to the next row whole.
+
+        Args:
+            ti: The input line's fragments and the window's width.
+
+        Returns:
+            The padded fragments, with mappings between input and display positions; the
+            fragments unchanged if nothing needs padding or the window is too narrow.
+        """
         cap = ti.width - self.prefix_width()
         if cap < 10:
             return Transformation(ti.fragments)
@@ -250,9 +345,25 @@ class WordWrapProcessor(Processor):
             return Transformation(ti.fragments)
 
         def source_to_display(i: int) -> int:
+            """Map a position in the input to its position on screen.
+
+            Args:
+                i: The position in the input.
+
+            Returns:
+                The position in the padded display.
+            """
             return i + sum(n for pos, n in pads if pos <= i)
 
         def display_to_source(d: int) -> int:
+            """Map a position on screen to its position in the input.
+
+            Args:
+                d: The position in the padded display.
+
+            Returns:
+                The position in the input; a position in padding maps to the word after it.
+            """
             shift = 0
             for pos, n in pads:
                 start = pos + shift

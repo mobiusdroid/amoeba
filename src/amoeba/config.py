@@ -12,6 +12,15 @@ from amoeba.private import private_dir, write_private
 
 
 def _xdg(var: str, default: str) -> Path:
+    """Find a base folder from an XDG environment variable.
+
+    Args:
+        var: The variable's name, e.g. XDG_CONFIG_HOME.
+        default: The folder to use under the home folder if the variable is unset or empty.
+
+    Returns:
+        The folder.
+    """
     value = os.environ.get(var)
     return Path(value) if value else Path.home() / default
 
@@ -95,6 +104,34 @@ data_dir = ""
 
 @dataclass
 class Config:
+    """amoeba's settings, from the config file and the environment.
+
+    The settings are explained in DEFAULT_CONFIG_TEXT, which becomes the config file.
+
+    Attributes:
+        server_url: llama-server's base URL, without /v1.
+        api_key: The API key sent to llama-server; "" for none.
+        model: The model name sent with each request.
+        system_prompt: The default system prompt for new chats.
+        context_limit: The most tokens of context to send; 0 for the server's context size.
+        reply_reserve: Tokens kept free for the reply.
+        show_reasoning: Whether the model's reasoning text is printed.
+        auto_compact: Whether long chats are compacted automatically.
+        compact_at: How full the context may get (0-1) before a reply triggers compaction.
+        compact_keep: The share of the context kept as word-for-word recent messages.
+        summary_words: The target length of a summary.
+        images_kept: How many recent messages with images send them to the model.
+        show_stats: Whether a timing line is printed after each reply.
+        render_markdown: Whether replies are formatted instead of shown as raw Markdown.
+        code_theme: The Pygments style for code blocks.
+        reply_margin: Blank columns left and right of replies and history.
+        editor: The editor for /edit and /memories edit; "" to use $VISUAL or $EDITOR.
+        input_history: Whether typed input is kept in the database for later sessions.
+        data_dir: The folder holding the database.
+        sampling: Extra sampling parameters passed to llama-server as they are.
+        path: The config file these settings came from.
+    """
+
     server_url: str = "http://127.0.0.1:9931"
     api_key: str = ""
     model: str = ""
@@ -119,12 +156,22 @@ class Config:
 
     @property
     def db_path(self) -> Path:
+        """The path of the chat database, in data_dir."""
         return self.data_dir / "chat.db"
 
 
 def _own_group(gid: int) -> bool:
-    """True if gid is the user's private group (as on Debian/Ubuntu: named after the user,
-    with nobody else in it), so group write access gives no one else access."""
+    """Check whether gid is the user's private group.
+
+    That is a group as on Debian/Ubuntu: named after the user, with nobody else in it, so
+    group write access gives no one else access.
+
+    Args:
+        gid: The group id.
+
+    Returns:
+        True if it is the user's private group.
+    """
     import grp
     import pwd
     try:
@@ -137,20 +184,44 @@ def _own_group(gid: int) -> bool:
 
 
 def _others_can_write(st: os.stat_result) -> bool:
+    """Check whether anyone other than the user can write to a file or folder.
+
+    Args:
+        st: The file's or folder's stat result.
+
+    Returns:
+        True if it is writable by others, or by a group that isn't the user's private group.
+    """
     return bool(st.st_mode & 0o002 or (st.st_mode & 0o020 and not _own_group(st.st_gid)))
 
 
 def _folders(path: Path) -> list[Path]:
-    """Every folder whose entries decide which file opening `path` reads: the folders on the
-    way to it, both as written and after symlinks are followed (whoever can write to a
-    folder can swap a symlink or subfolder in it). Like ssh, the walk up stops at the home
-    folder for files inside it, and goes on to / otherwise."""
+    """List every folder whose entries decide which file opening `path` reads.
+
+    These are the folders on the way to it, both as written and after symlinks are followed
+    (whoever can write to a folder can swap a symlink or subfolder in it). Like ssh, the
+    walk up stops at the home folder for files inside it, and goes on to / otherwise.
+
+    Args:
+        path: The file.
+
+    Returns:
+        The folders, without duplicates.
+    """
     try:
         home = Path.home().resolve()
     except (RuntimeError, KeyError):
         home = None
 
     def up(folder: Path):
+        """Walk up from a folder to the home folder or /.
+
+        Args:
+            folder: Where to start.
+
+        Yields:
+            folder, then each parent, ending at the home folder or /.
+        """
         while True:
             yield folder
             if folder == home or folder.parent == folder:
@@ -167,9 +238,18 @@ def _folders(path: Path) -> list[Path]:
 
 
 def _untrusted(path: Path) -> str | None:
-    """Why the config file can't be trusted, or None. Like ssh with its own config: the file
-    can run a command (`editor`) and choose where chats and the key are sent, so anyone who
-    can change it, or replace it or a folder above it, could act as you."""
+    """Explain why the config file can't be trusted, if it can't.
+
+    Like ssh with its own config: the file can run a command (`editor`) and choose where
+    chats and the key are sent, so anyone who can change it, or replace it or a folder above
+    it, could act as you.
+
+    Args:
+        path: The config file.
+
+    Returns:
+        The reason, with the chmod that fixes it where there is one; None if it is safe.
+    """
     if not hasattr(os, "getuid"):
         return None
     me = os.getuid()
@@ -190,6 +270,20 @@ def _untrusted(path: Path) -> str | None:
 
 
 def load(path: str | os.PathLike | None = None) -> Config:
+    """Load the config file and apply environment overrides.
+
+    A missing file gives the defaults. AMOEBA_URL overrides server_url; AMOEBA_API_KEY, then
+    the file, then LLAMA_ARG_API_KEY give the API key.
+
+    Args:
+        path: The config file; $AMOEBA_CONFIG or CONFIG_PATH if None.
+
+    Returns:
+        The settings.
+
+    Raises:
+        SystemExit: The file can't be trusted or isn't valid TOML.
+    """
     path = Path(path or os.environ.get("AMOEBA_CONFIG") or CONFIG_PATH).expanduser()
     cfg = Config(path=path)
     raw: dict = {}
@@ -225,7 +319,14 @@ def load(path: str | os.PathLike | None = None) -> Config:
 
 
 def write_default(path: Path) -> bool:
-    """Create a commented default config file. Returns False if it already exists."""
+    """Create a commented default config file that only the user can read.
+
+    Args:
+        path: Where to create it.
+
+    Returns:
+        True if it was created, False if it already exists.
+    """
     if path.exists():
         return False
     private_dir(path.parent)

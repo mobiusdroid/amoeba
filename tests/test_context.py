@@ -15,15 +15,32 @@ N_CTX = 8192
 
 
 def dump(messages) -> str:
+    """Serialize messages for byte-for-byte comparison.
+
+    Args:
+        messages: The messages.
+
+    Returns:
+        Their JSON, with sorted keys.
+    """
     return json.dumps(messages, sort_keys=True)
 
 
 def images_in(messages) -> int:
+    """Count the images in messages.
+
+    Args:
+        messages: The messages.
+
+    Returns:
+        The number of image_url parts.
+    """
     return sum(1 for m in messages if isinstance(m["content"], list)
                for p in m["content"] if p["type"] == "image_url")
 
 
 def test_system_text_order_and_parts(db, cfg):
+    """The system text is prompt, then memories, then summary; the summary can be left out."""
     cfg.system_prompt = "Be brief."
     chat_id = db.create_chat()
     db.add_memory("likes tea")
@@ -34,6 +51,7 @@ def test_system_text_order_and_parts(db, cfg):
 
 
 def test_chat_system_prompt_overrides_config(db, cfg):
+    """A chat's own system prompt, even an empty one, overrides the config's."""
     cfg.system_prompt = "config prompt"
     chat_id = db.create_chat(system_prompt="chat prompt")
     assert system_text(cfg, db.get_chat(chat_id), []) == "chat prompt"
@@ -42,6 +60,7 @@ def test_chat_system_prompt_overrides_config(db, cfg):
 
 
 def test_memories_are_scoped_to_their_chat(db):
+    """Chat-only memories go only to their chat; global ones go to every chat."""
     a, b = db.create_chat(), db.create_chat()
     db.add_memory("global fact")
     db.add_memory("only for a", chat_id=a)
@@ -50,6 +69,7 @@ def test_memories_are_scoped_to_their_chat(db):
 
 
 def test_payload_plain_text(db):
+    """A plain message becomes a plain OpenAI message."""
     chat_id = db.create_chat()
     mid = db.add_message(chat_id, "user", "hello")
     assert message_payload(db.messages(chat_id)[0], []) == {"role": "user", "content": "hello"}
@@ -57,6 +77,7 @@ def test_payload_plain_text(db):
 
 
 def test_payload_text_attachment_comes_before_message(db):
+    """A text attachment comes before the message text."""
     chat_id = db.create_chat()
     mid = db.add_message(chat_id, "user", "what is in it?")
     db.add_attachment(mid, "text", "notes.txt", "text/plain", text="file body")
@@ -67,6 +88,7 @@ def test_payload_text_attachment_comes_before_message(db):
 
 
 def test_payload_image_and_replacement_note(db):
+    """An image is sent as a data URL, or replaced by a note when images aren't sent."""
     chat_id = db.create_chat()
     mid = add_image_message(db, chat_id, name="shot.png")
     msg, atts = db.messages(chat_id)[0], db.attachments_for_chat(chat_id)[mid]
@@ -80,6 +102,7 @@ def test_payload_image_and_replacement_note(db):
 
 
 def test_payload_missing_image_data(db):
+    """An image without data becomes a note saying it is no longer available."""
     chat_id = db.create_chat()
     mid = db.add_message(chat_id, "user", "see image")
     db.add_attachment(mid, "image", "lost.png", "image/png")      # data unavailable
@@ -88,6 +111,7 @@ def test_payload_missing_image_data(db):
 
 
 def test_merge_same_role():
+    """Consecutive messages from the same role are merged, without changing the input."""
     msgs = [{"role": "user", "content": "a"}, {"role": "user", "content": "b"},
             {"role": "assistant", "content": "c"},
             {"role": "user", "content": "d"},
@@ -101,6 +125,7 @@ def test_merge_same_role():
 
 
 def test_estimator_counts_images_and_calibrates():
+    """Token estimates count text and images, and calibration is clamped and needs enough text."""
     est = Estimator()
     assert est.tokens("x" * 330) == 100 + 8
     parts = [{"type": "text", "text": "x" * 33}, {"type": "image_url", "image_url": {"url": ""}}]
@@ -114,6 +139,7 @@ def test_estimator_counts_images_and_calibrates():
 
 
 def test_limits():
+    """The reply reserve is capped at a quarter; the limit never exceeds the server's context."""
     assert limits(Config(), 8192) == (8192, 2048, 6144)              # reserve capped at 1/4
     assert limits(Config(context_limit=4096, reply_reserve=500), 8192) == (4096, 500, 3596)
     assert limits(Config(context_limit=100_000), 8192)[0] == 8192    # never above the server
@@ -121,6 +147,7 @@ def test_limits():
 
 
 def test_chat_items_skips_system_and_empty_assistant(db):
+    """System messages and empty replies aren't sent."""
     chat_id = db.create_chat()
     db.add_message(chat_id, "system", "ignored")
     db.add_message(chat_id, "user", "hi")
@@ -130,6 +157,15 @@ def test_chat_items_skips_system_and_empty_assistant(db):
 
 
 def _image_chat(db, n_images=3):
+    """Create a chat with image messages, each with a reply, and a last question.
+
+    Args:
+        db: The database.
+        n_images: How many image messages to add.
+
+    Returns:
+        The chat's id.
+    """
     chat_id = db.create_chat()
     for i in range(n_images):
         add_image_message(db, chat_id, f"image {i}", f"img{i}.png")
@@ -139,6 +175,7 @@ def _image_chat(db, n_images=3):
 
 
 def test_only_latest_image_is_sent_by_default(db):
+    """Only the latest image is sent by default; older ones become notes."""
     chat_id = _image_chat(db)
     items = chat_items(db, chat_id, Estimator())
     sent = [i for i, it in enumerate(items) if isinstance(it.payload["content"], list)]
@@ -147,6 +184,7 @@ def test_only_latest_image_is_sent_by_default(db):
 
 
 def test_images_kept_values(db):
+    """images_kept sets how many of the latest images are sent."""
     chat_id = _image_chat(db)
     for kept, expected in ((0, 0), (1, 1), (2, 2), (99, 3)):
         items = chat_items(db, chat_id, Estimator(), images_kept=kept)
@@ -154,6 +192,7 @@ def test_images_kept_values(db):
 
 
 def test_build_uses_config_images_kept(db):
+    """build() uses the config's images_kept."""
     chat_id = _image_chat(db)
     assert build(Config(), db, chat_id, N_CTX, Estimator()).images == 1
     assert build(Config(images_kept=0), db, chat_id, N_CTX, Estimator()).images == 0
@@ -173,6 +212,7 @@ def test_new_turn_keeps_prompt_prefix_identical(db, cfg):
 
 
 def test_text_turns_after_an_image_keep_prefix(db, cfg):
+    """Text turns after an image keep the earlier prompt identical."""
     chat_id = _image_chat(db, 2)
     before = build(cfg, db, chat_id, N_CTX, Estimator()).messages
     db.add_message(chat_id, "assistant", "overall fine")
@@ -197,6 +237,7 @@ def test_new_image_only_changes_prompt_from_previous_image(db, cfg):
 
 
 def test_note_text_is_stable(db, cfg):
+    """Building the same prompt twice gives identical text."""
     chat_id = _image_chat(db, 2)
     a = build(cfg, db, chat_id, N_CTX, Estimator()).messages
     b = build(cfg, db, chat_id, N_CTX, Estimator()).messages
@@ -204,11 +245,20 @@ def test_note_text_is_stable(db, cfg):
 
 
 def small(**kw) -> Config:
+    """Create settings with a small context: limit 400, reserve 100, budget 300 tokens.
+
+    Args:
+        **kw: Further settings.
+
+    Returns:
+        The settings.
+    """
     # limit 400, reserve 100 → budget 300 tokens (~990 chars at 3.3 chars/token)
     return Config(context_limit=400, reply_reserve=100, **kw)
 
 
 def test_overflow_jumps_start_forward_once_and_stays(db):
+    """On overflow the start jumps forward once, then stays put while turns fit."""
     chat_id = db.create_chat()
     add_turns(db, chat_id, 8, size=100)                 # ~16 × 40 tokens: overflows 300
     cfg, est = small(), Estimator()
@@ -247,6 +297,7 @@ def test_start_moves_only_when_the_prompt_overflows(db):
 
 
 def test_gap_counts_unsummarized_hidden_messages(db):
+    """The gap counts hidden messages the summary doesn't cover."""
     chat_id = db.create_chat()
     ids = add_turns(db, chat_id, 8, size=100)
     built = build(small(), db, chat_id, N_CTX, Estimator())
@@ -258,6 +309,7 @@ def test_gap_counts_unsummarized_hidden_messages(db):
 
 
 def test_summary_sent_only_when_messages_are_hidden(db, cfg):
+    """The summary is sent only when some messages are left out."""
     chat_id = db.create_chat()
     ids = add_turns(db, chat_id, 3)
     db.set_summary(chat_id, "SUMMARY TEXT", ids[1])
@@ -270,6 +322,7 @@ def test_summary_sent_only_when_messages_are_hidden(db, cfg):
 
 
 def test_extra_user_is_appended_and_merged(db, cfg):
+    """An extra user message is appended, merged with a pending user message."""
     chat_id = db.create_chat()
     add_turns(db, chat_id, 2)
     built = build(cfg, db, chat_id, N_CTX, Estimator(), extra_user="INSTRUCTION")
@@ -280,6 +333,7 @@ def test_extra_user_is_appended_and_merged(db, cfg):
 
 
 def test_oversized_single_message_gets_a_note(db):
+    """A single message larger than the budget gets a note."""
     chat_id = db.create_chat()
     db.add_message(chat_id, "user", "x" * 5000)
     built = build(small(), db, chat_id, N_CTX, Estimator())
@@ -287,6 +341,7 @@ def test_oversized_single_message_gets_a_note(db):
 
 
 def test_tail_start_rules(db):
+    """tail_start keeps the last user message and starts on a user message."""
     chat_id = db.create_chat()
     add_turns(db, chat_id, 4)
     items = chat_items(db, chat_id, Estimator())
@@ -300,6 +355,7 @@ def test_tail_start_rules(db):
 
 
 def test_start_index(db):
+    """start_index finds the start message, keeping the last one if the start is past the end."""
     chat_id = db.create_chat()
     ids = add_turns(db, chat_id, 2)
     items = chat_items(db, chat_id, Estimator())
@@ -311,6 +367,7 @@ def test_start_index(db):
 
 
 def test_image_bytes_reach_payload_unchanged(db, cfg):
+    """Image bytes reach the request unchanged."""
     import base64
     chat_id = db.create_chat()
     add_image_message(db, chat_id)

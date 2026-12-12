@@ -20,8 +20,15 @@ FORMATS = ("jsonl", "markdown")
 
 
 def _iso(ts: float) -> str | None:
-    """The time as ISO 8601 text, or None if it can't be shown as a date (a bad value must
-    not make the whole export fail)."""
+    """Format a stored time as ISO 8601 text.
+
+    Args:
+        ts: A Unix timestamp, or any stored value.
+
+    Returns:
+        The local time with its offset, or None if it can't be shown as a date (a bad
+        value must not make the whole export fail).
+    """
     try:
         return datetime.fromtimestamp(ts).astimezone().isoformat(timespec="seconds")
     except (ValueError, OverflowError, OSError, TypeError):
@@ -29,6 +36,15 @@ def _iso(ts: float) -> str | None:
 
 
 def _slug(text: str) -> str:
+    """Turn a title into a short, safe file name part.
+
+    Args:
+        text: The title.
+
+    Returns:
+        Lowercase letters, digits and dashes, at most 50 characters; "chat" if nothing is
+        left.
+    """
     return re.sub(r"[^a-zA-Z0-9]+", "-", text).strip("-").lower()[:50] or "chat"
 
 
@@ -41,18 +57,39 @@ def _slug(text: str) -> str:
 # - Message text, system prompts and summaries stay Markdown, made inert by _inert().
 
 def _md(text) -> str:
-    """One line of plain text for Markdown: no HTML, no links/images/emphasis/code."""
+    """Make one line of plain text for Markdown: no HTML, no links/images/emphasis/code.
+
+    Args:
+        text: The text; None gives "".
+
+    Returns:
+        The text on one line, with Markdown characters escaped and HTML as entities.
+    """
     text = " ".join(str(text or "").split())
     return html.escape(re.sub(r"([\\`*_\[\]])", r"\\\1", text))
 
 
 def _html(text) -> str:
-    """One line of plain text inside an HTML tag (Markdown isn't processed there)."""
+    """Make one line of plain text for inside an HTML tag (Markdown isn't processed there).
+
+    Args:
+        text: The text; None gives "".
+
+    Returns:
+        The text on one line, with HTML as entities.
+    """
     return html.escape(" ".join(str(text or "").split()))
 
 
 def _fence(text: str) -> str:
-    """A code fence the text can't close: longer than any run of backticks in it."""
+    """Make a code fence the text can't close: longer than any run of backticks in it.
+
+    Args:
+        text: The code to fence.
+
+    Returns:
+        The fence, at least three backticks.
+    """
     longest = max((len(run) for run in re.findall(r"`+", text)), default=0)
     return "`" * max(3, longest + 1)
 
@@ -83,10 +120,20 @@ _DEST = re.compile(r"[^ \t\r\n\f\v]{0,%d}" % _DEST_READ)
 
 
 def _bad_target(s: str, pos: int) -> bool:
-    """False only for a link target at s[pos:] that is http(s), mailto or a relative path, as
-    a browser would read it: escapes and entities decoded, whitespace and controls removed
-    (so "&#9;java&#115;cript:" is caught). Only the first _DEST_READ characters are read;
-    a target they don't show to be safe counts as unsafe (shown as text, no harm done)."""
+    """Check whether a link target could be unsafe.
+
+    A target is safe only if it is http(s), mailto or a relative path, as a browser would
+    read it: escapes and entities decoded, whitespace and controls removed (so
+    "&#9;java&#115;cript:" is caught). Only the first _DEST_READ characters are read; a
+    target they don't show to be safe counts as unsafe (shown as text, no harm done).
+
+    Args:
+        s: The text the target is in.
+        pos: Where the target starts in s.
+
+    Returns:
+        False only for a target shown to be safe.
+    """
     raw = _DEST.match(s, _SPACES.match(s, pos).end()).group()
     dest = html.unescape(_ESCAPE.sub(r"\1", raw))
     dest = "".join(c for c in dest if c > " " and c != "\x7f").lstrip("<").lower()
@@ -99,6 +146,16 @@ def _bad_target(s: str, pos: int) -> bool:
 
 
 def _inert_line(line: str, next_line: str) -> str:
+    """Make one line of Markdown outside code blocks inert (see the note above _inert).
+
+    Args:
+        line: The line.
+        next_line: The line after it, where a link's target may continue; "" at the end.
+
+    Returns:
+        The line with HTML escaped, images turned into links, unsafe link targets broken
+        and unpaired backticks escaped. Code spans are kept exactly.
+    """
     runs: dict[int, list[int]] = {}
     for m in re.finditer(r"`+", line):
         runs.setdefault(len(m.group()), []).append(m.start())
@@ -143,7 +200,14 @@ def _inert_line(line: str, next_line: str) -> str:
 
 
 def _inert(text: str) -> str:
-    """Markdown made safe to open in any viewer (see above); it looks the same."""
+    """Make Markdown safe to open in any viewer (see the note above); it looks the same.
+
+    Args:
+        text: The Markdown.
+
+    Returns:
+        The inert Markdown, with code blocks rewritten with amoeba's own fences.
+    """
     lines, out, i = text.split("\n"), [], 0
     while i < len(lines):
         m = _FENCE_LINE.match(lines[i])
@@ -168,6 +232,15 @@ def _inert(text: str) -> str:
 
 
 def chat_ids_or_all(db: DB, ids: list[int] | None) -> list[int]:
+    """Use the given chat ids, or every chat's if there are none.
+
+    Args:
+        db: The database.
+        ids: The chat ids asked for, or None.
+
+    Returns:
+        ids if given, otherwise all chat ids, oldest chat first.
+    """
     if ids:
         return ids
     return [c["id"] for c in sorted(db.list_chats(), key=lambda c: c["created_at"])]
@@ -184,7 +257,15 @@ _KEPT_META = ("finish_reason", "interrupted", "usage", "timings")
 
 
 def _jsonl_message(m, atts) -> tuple[dict, dict]:
-    """(OpenAI message, its message_meta entry) for one stored message."""
+    """Turn one stored message into its JSONL form.
+
+    Args:
+        m: The message's database row.
+        atts: The message's attachment rows.
+
+    Returns:
+        The OpenAI-format message and its message_meta entry.
+    """
     meta: dict = {"id": m["uuid"], "created_at": _iso(m["created_at"])}
     if m["model"]:
         meta["model"] = m["model"]
@@ -216,6 +297,15 @@ def _jsonl_message(m, atts) -> tuple[dict, dict]:
 
 
 def jsonl_chat(db: DB, chat_id: int) -> dict:
+    """Turn a chat into its JSONL record (format amoeba-chat/1).
+
+    Args:
+        db: The database.
+        chat_id: The chat.
+
+    Returns:
+        The record: the chat's details, summary, messages and message_meta.
+    """
     chat = db.get_chat(chat_id)
     atts = db.attachments_for_chat(chat_id)
     stored = db.messages(chat_id)
@@ -246,24 +336,63 @@ _LINE_BREAK = re.compile("[\x85\u2028\u2029]")
 
 
 def jsonl_line(record: dict) -> str:
+    """Encode a record as one JSONL line.
+
+    Args:
+        record: The record.
+
+    Returns:
+        The JSON on one line, ending with a newline.
+    """
     text = json.dumps(record, ensure_ascii=False)
     return _LINE_BREAK.sub(lambda m: _LINE_BREAKS[m.group()], text) + "\n"
 
 
 def export_jsonl(db: DB, ids: list[int], out: Path):
+    """Export chats to a JSONL file that only the user can read.
+
+    Args:
+        db: The database.
+        ids: The chats to export.
+        out: The file to write.
+
+    Raises:
+        UnsafeTarget: out is a symbolic link.
+    """
     with open_private(out) as fp:
         for chat_id in ids:
             fp.write(jsonl_line(jsonl_chat(db, chat_id)))
 
 
 def _stem(db: DB, chat_id: int) -> str:
+    """Make the file name stem for a chat's Markdown export.
+
+    Args:
+        db: The database.
+        chat_id: The chat.
+
+    Returns:
+        The chat number (4 digits) and its title as a slug, e.g. "0007-trip-planning".
+    """
     return f"{chat_id:04d}-{_slug(db.get_chat(chat_id)['title'])}"
 
 
 def output_paths(db: DB, fmt: str, ids: list[int], out: Path) -> list[Path]:
-    """What an export would write over if it is already there: the file, or for Markdown
-    each chat's .md file and image folder. Raises UnsafeTarget if the Markdown folder is a
-    symbolic link (files would be written wherever it points)."""
+    """List what an export would write over if it is already there.
+
+    Args:
+        db: The database.
+        fmt: The export format: "jsonl" or "markdown".
+        ids: The chats to export.
+        out: The output file, or for Markdown the output folder.
+
+    Returns:
+        The file, or for Markdown each chat's .md file and image folder.
+
+    Raises:
+        UnsafeTarget: The Markdown folder is a symbolic link (files would be written
+            wherever it points).
+    """
     if fmt != "markdown":
         return [out]
     refuse_link(out)
@@ -271,6 +400,16 @@ def output_paths(db: DB, fmt: str, ids: list[int], out: Path) -> list[Path]:
 
 
 def export_markdown(db: DB, ids: list[int], outdir: Path):
+    """Export chats as Markdown files, one per chat, with their images in a folder beside it.
+
+    Args:
+        db: The database.
+        ids: The chats to export.
+        outdir: The folder to write to, created if missing.
+
+    Raises:
+        UnsafeTarget: outdir, or a file or folder in it, is a symbolic link.
+    """
     # Everything is written through descriptors of folders opened without following links
     # (and refused if they are links), so swapping a folder for a link mid-export can't
     # send files elsewhere.
@@ -285,6 +424,14 @@ def export_markdown(db: DB, ids: list[int], outdir: Path):
 
 
 def _markdown_chat(db: DB, chat_id: int, outdir: Path, out_fd: int):
+    """Write one chat's Markdown file and its images.
+
+    Args:
+        db: The database.
+        chat_id: The chat.
+        outdir: The output folder's path, for naming it in errors.
+        out_fd: A descriptor of the output folder; files are written through it.
+    """
     chat = db.get_chat(chat_id)
     stem = _stem(db, chat_id)
     atts = db.attachments_for_chat(chat_id)
@@ -323,6 +470,15 @@ def _markdown_chat(db: DB, chat_id: int, outdir: Path, out_fd: int):
 
 
 def export_memories(db: DB, out: Path):
+    """Export every memory to a JSON file that only the user can read.
+
+    Args:
+        db: The database.
+        out: The file to write.
+
+    Raises:
+        UnsafeTarget: out is a symbolic link.
+    """
     data = []
     for m in db.memories(all_chats=True):
         chat = db.get_chat(m["chat_id"]) if m["chat_id"] else None

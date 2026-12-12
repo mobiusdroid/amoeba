@@ -19,11 +19,20 @@ pytestmark = pytest.mark.skipif(shutil.which("git") is None, reason="needs git")
 
 
 def ignored(name: str) -> bool:
+    """Check whether git ignores a path in this repository.
+
+    Args:
+        name: The path, relative to the repository.
+
+    Returns:
+        True if it is ignored.
+    """
     return subprocess.run(["git", "-C", str(ROOT), "check-ignore", "-q", "--no-index", name]
                           ).returncode == 0
 
 
 def test_every_default_export_and_backup_name_is_gitignored(tmp_path, monkeypatch):
+    """Every export and backup written under its default name is ignored by git."""
     work = tmp_path / "work"
     work.mkdir()
     monkeypatch.chdir(work)
@@ -53,6 +62,7 @@ def test_every_default_export_and_backup_name_is_gitignored(tmp_path, monkeypatc
 
 
 def test_markdown_export_in_a_chat_goes_into_its_own_folder(tmp_path, monkeypatch):
+    """/export markdown writes into its own folder, not loose files."""
     monkeypatch.chdir(tmp_path)
     db = DB(tmp_path / "chat.db")
     chat = db.create_chat("t")
@@ -65,6 +75,7 @@ def test_markdown_export_in_a_chat_goes_into_its_own_folder(tmp_path, monkeypatc
 
 
 def test_source_files_are_not_ignored():
+    """The project's own files aren't ignored by mistake."""
     for name in ("README.md", "pyproject.toml", "uv.lock", "src/amoeba/repl.py",
                  "tests/test_db.py", ".github/workflows/ci.yml"):
         assert not ignored(name), name

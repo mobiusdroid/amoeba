@@ -13,9 +13,11 @@ MODULES = sorted(m.name for m in pkgutil.walk_packages(amoeba.__path__, "amoeba.
 
 
 def test_modules_found():
+    """The module list includes the modules no other test imports."""
     assert "amoeba.repl" in MODULES and "amoeba.cli" in MODULES
 
 
 @pytest.mark.parametrize("name", MODULES)
 def test_import(name):
+    """Every amoeba module imports without errors."""
     importlib.import_module(name)

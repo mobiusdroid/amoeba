@@ -14,18 +14,37 @@ from amoeba.repl import ChatHistory, Repl, chat_history
 
 
 def loaded(h: ChatHistory) -> list[str]:
-    """What Up-arrow offers at the next prompt, most recent first (as prompt_toolkit loads it)."""
+    """What Up-arrow offers at the next prompt, most recent first (as prompt_toolkit loads it).
+
+    Args:
+        h: The history.
+
+    Returns:
+        The inputs offered.
+    """
     async def collect():
+        """Collect what the history loads.
+
+        Returns:
+            The inputs, most recent first.
+        """
         return [s async for s in h.load()]
     return asyncio.run(collect())
 
 
 def typed(h: ChatHistory, *texts):
+    """Store inputs as if they were typed and sent.
+
+    Args:
+        h: The history.
+        *texts: The inputs, oldest first.
+    """
     for t in texts:
         h.append_string(t)          # what prompt_toolkit does when you press Enter
 
 
 def test_each_chat_has_its_own_history(db):
+    """Each chat has its own Up-arrow history."""
     a, b = db.create_chat("a"), db.create_chat("b")
     h = ChatHistory(db, a)
     typed(h, "first in a", "second in a")
@@ -39,12 +58,14 @@ def test_each_chat_has_its_own_history(db):
 
 
 def test_history_is_kept_between_sessions(db):
+    """History, multi-line inputs included, is kept between sessions."""
     chat = db.create_chat()
     typed(ChatHistory(db, chat), "hello", "multi\nline\n")
     assert loaded(ChatHistory(db, chat)) == ["multi\nline\n", "hello"]
 
 
 def test_deleting_a_chat_deletes_only_its_history(db):
+    """Deleting a chat deletes its history and no other."""
     a, b = db.create_chat("a"), db.create_chat("b")
     typed(ChatHistory(db, a), "secret in a", "/rename also in a")
     typed(ChatHistory(db, b), "kept in b")
@@ -53,6 +74,7 @@ def test_deleting_a_chat_deletes_only_its_history(db):
 
 
 def test_deleted_history_is_gone_from_the_database_file(tmp_path):
+    """Deleted history leaves no text in the database files."""
     db = DB(tmp_path / "chat.db")
     chat = db.create_chat()
     typed(ChatHistory(db, chat), "zebra-unicorn-secret " * 20)
@@ -63,6 +85,7 @@ def test_deleted_history_is_gone_from_the_database_file(tmp_path):
 
 
 def test_undo_deletes_the_input_that_sent_the_message(db):
+    """/undo deletes the input that sent the message and puts it back in the prompt."""
     chat = db.create_chat()
     h = ChatHistory(db, chat)
     typed(h, "/system be brief", "my question")
@@ -75,6 +98,7 @@ def test_undo_deletes_the_input_that_sent_the_message(db):
 
 
 def test_only_the_input_that_sent_a_message_is_linked(db):
+    """Only the input that sent a message is linked to it."""
     chat = db.create_chat()
     h = ChatHistory(db, chat)
     typed(h, "something else")
@@ -84,6 +108,7 @@ def test_only_the_input_that_sent_a_message_is_linked(db):
 
 
 def test_inputs_with_trailing_space_and_slash_slash_are_linked(db):
+    """Inputs with trailing space or a leading // are still linked to their message."""
     chat = db.create_chat()
     h = ChatHistory(db, chat)
     typed(h, "//etc/hosts is odd  \n")
@@ -93,6 +118,7 @@ def test_inputs_with_trailing_space_and_slash_slash_are_linked(db):
 
 
 def test_history_is_trimmed_per_chat(db, monkeypatch):
+    """History is trimmed to HISTORY_KEEP entries per chat."""
     monkeypatch.setattr(repl, "HISTORY_KEEP", 3)
     a, b = db.create_chat("a"), db.create_chat("b")
     typed(ChatHistory(db, b), "b1")
@@ -102,6 +128,7 @@ def test_history_is_trimmed_per_chat(db, monkeypatch):
 
 
 def test_disabled_history_stores_nothing_and_deletes_what_was_stored(db, tmp_path):
+    """With input_history = false nothing is stored and earlier history is deleted."""
     chat = db.create_chat()
     typed(ChatHistory(db, chat), "stored earlier")
     h = chat_history(Config(data_dir=tmp_path, input_history=False), db, chat)
@@ -115,6 +142,7 @@ def test_disabled_history_stores_nothing_and_deletes_what_was_stored(db, tmp_pat
 
 
 def test_the_old_history_file_is_left_alone_and_mentioned(db, tmp_path, capsys):
+    """The old shared history file is left alone and mentioned until it is deleted."""
     old = tmp_path / "input_history"
     old.write_text("+old secret\n")
     cfg = Config(data_dir=tmp_path)
@@ -123,8 +151,15 @@ def test_the_old_history_file_is_left_alone_and_mentioned(db, tmp_path, capsys):
     chat_history(Config(data_dir=tmp_path, input_history=False), db, chat)
 
     class Client:
+        """A client for a server that can't be reached."""
+
         props_error = "offline"
         def props(self):
+            """Return no server properties.
+
+            Returns:
+                {}.
+            """
             return {}
     r = Repl.__new__(Repl)
     r.cfg, r.db, r.client, r.chat_id, r.markdown = cfg, db, Client(), chat, False
@@ -149,6 +184,14 @@ def test_a_real_prompt_recalls_only_the_current_chat(db):
         session = PromptSession(history=h, input=inp, output=DummyOutput())
 
         def ask(keys):
+            """Type keys into the prompt and return what it submits.
+
+            Args:
+                keys: The keys to type.
+
+            Returns:
+                The submitted text.
+            """
             inp.send_text(keys)
             return session.prompt("> ")
 
@@ -163,14 +206,32 @@ def test_a_real_prompt_recalls_only_the_current_chat(db):
 
 
 def test_sending_links_the_input_so_undo_removes_it(db, cfg, fake_client):
+    """Sending a message links its input, so /undo removes it from Up-arrow."""
     class Client(fake_client):
+        """A FakeClient with the server details Repl asks for."""
+
         def n_ctx(self):
+            """Report the server's context size.
+
+            Returns:
+                8192.
+            """
             return 8192
 
         def model_name(self):
+            """Report the model's name.
+
+            Returns:
+                "m".
+            """
             return "m"
 
         def vision(self):
+            """Report vision support as unknown.
+
+            Returns:
+                None.
+            """
             return None
 
     from amoeba.context import Estimator
@@ -188,6 +249,7 @@ def test_sending_links_the_input_so_undo_removes_it(db, cfg, fake_client):
 
 
 def test_switching_chats_in_the_repl_switches_the_history(db, cfg, capsys):
+    """/open switches the Up-arrow history to the opened chat."""
     a, b = db.create_chat("a"), db.create_chat("b")
     r = Repl.__new__(Repl)
     r.cfg, r.db, r.chat_id, r.markdown, r.history = cfg, db, a, False, ChatHistory(db, a)

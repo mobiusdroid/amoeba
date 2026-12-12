@@ -74,9 +74,17 @@ class Chat:
 
 
 def _storable(value) -> bool:
-    """Whether every string in a parsed JSON value is real Unicode text. JSON can write half
-    of a UTF-16 pair on its own ("\\ud800"), which Python accepts but the database can't
-    store: found only when writing, it would stop an import halfway."""
+    """Check whether every string in a parsed JSON value is real Unicode text.
+
+    JSON can write half of a UTF-16 pair on its own ("\\ud800"), which Python accepts but the
+    database can't store: found only when writing, it would stop an import halfway.
+
+    Args:
+        value: The parsed JSON value.
+
+    Returns:
+        True if the database can store all of its text.
+    """
     try:
         json.dumps(value, ensure_ascii=False).encode("utf-8")
     except UnicodeEncodeError:
@@ -85,20 +93,51 @@ def _storable(value) -> bool:
 
 
 def _str(value) -> str | None:
+    """Use a JSON value as text if it is a non-empty string.
+
+    Args:
+        value: The value.
+
+    Returns:
+        value, or None if it isn't a non-empty string.
+    """
     return value if isinstance(value, str) and value else None
 
 
 def _name(value) -> str | None:
+    """Use a JSON value as a file name or title, cut to MAX_NAME characters.
+
+    Args:
+        value: The value.
+
+    Returns:
+        The name, or None if value isn't a non-empty string.
+    """
     return _str(value) and value[:MAX_NAME]
 
 
 def _int(value) -> int | None:
+    """Use a JSON value as an integer (booleans don't count).
+
+    Args:
+        value: The value.
+
+    Returns:
+        value, or None if it isn't an int.
+    """
     return value if isinstance(value, int) and not isinstance(value, bool) else None
 
 
 def _time(value) -> float | None:
-    """A timestamp from ISO 8601 text or a number of seconds (or milliseconds); None for
-    anything else, including dates that don't exist or don't fit."""
+    """Read a timestamp from ISO 8601 text or a number of seconds (or milliseconds).
+
+    Args:
+        value: The value.
+
+    Returns:
+        The Unix timestamp, or None for anything else, including dates that don't exist or
+        don't fit.
+    """
     if isinstance(value, str):
         try:
             ts = datetime.fromisoformat(value.strip()).timestamp()
@@ -125,7 +164,15 @@ def _time(value) -> float | None:
 
 
 def _numbers(value) -> dict | None:
-    """The finite numeric fields of a JSON object (usage, timings), or None."""
+    """Keep only the finite numeric fields of a JSON object (usage, timings).
+
+    Args:
+        value: The value.
+
+    Returns:
+        The fields with string keys and finite numeric values, or None if there are none
+        or value isn't an object.
+    """
     if not isinstance(value, dict):
         return None
     out = {k: v for k, v in value.items() if isinstance(k, str) and isinstance(v, (int, float))
@@ -134,8 +181,17 @@ def _numbers(value) -> dict | None:
 
 
 def _unrender(text: str) -> tuple[str | None, str]:
-    """(file name, file text) from "[Attached file: name]" and a code block, the way amoeba
-    shows a text file to the model; (None, text) if the part isn't in that form."""
+    """Take a text file apart the way amoeba shows it to the model.
+
+    That is "[Attached file: name]" and a code block.
+
+    Args:
+        text: The message part's text.
+
+    Returns:
+        The file name and the file's text; None and text unchanged if the part isn't in
+        that form.
+    """
     m = _ATTACHED.match(text)
     if m:
         closing = "\n" + m.group(2)
@@ -148,6 +204,16 @@ def _unrender(text: str) -> tuple[str | None, str]:
 
 
 def _text_file(text: str, about: dict, notes: Counter) -> dict | None:
+    """Read a text attachment from a message part.
+
+    Args:
+        text: The part's text.
+        about: The part's entry in the message's attachments meta.
+        notes: Counts of what was skipped; a skipped file is added.
+
+    Returns:
+        The attachment's fields for storing, or None if it is larger than MAX_FILE_BYTES.
+    """
     parsed_name, body = _unrender(text)
     name = _name(about.get("name")) or _name(parsed_name) or "file.txt"
     if len(body.encode("utf-8", "replace")) > MAX_FILE_BYTES:
@@ -157,6 +223,20 @@ def _text_file(text: str, about: dict, notes: Counter) -> dict | None:
 
 
 def _image(part: dict, about: dict, n: int, notes: Counter) -> dict | None:
+    """Read an image attachment from an image_url part.
+
+    Only data: URLs are read; an image given as a link is kept as a placeholder and never
+    downloaded.
+
+    Args:
+        part: The image_url part.
+        about: The part's entry in the message's attachments meta.
+        n: The image's number in the message, for naming it.
+        notes: Counts of what was skipped; a skipped or placeholder image is added.
+
+    Returns:
+        The attachment's fields for storing, or None if the image is skipped.
+    """
     url = part.get("image_url")
     url = url.get("url") if isinstance(url, dict) else url
     name = _name(about.get("name"))
@@ -188,7 +268,20 @@ def _image(part: dict, about: dict, n: int, notes: Counter) -> dict | None:
 
 
 def _message(msg: dict, about: dict, notes: Counter) -> dict | None:
-    """A user or assistant message with its attachments, or None if nothing is left."""
+    """Read a user or assistant message with its attachments.
+
+    Args:
+        msg: The message from the file.
+        about: The message's message_meta entry; {} if there is none.
+        notes: Counts of what was skipped; anything skipped is added.
+
+    Returns:
+        The message's fields for storing, with its attachments under "files"; None if
+        nothing is left.
+
+    Raises:
+        Unreadable: The message's content is neither text nor a list of parts.
+    """
     content = msg.get("content")
     if content is None:
         parts = []
@@ -249,12 +342,32 @@ def _message(msg: dict, about: dict, notes: Counter) -> dict | None:
 
 
 def _first_line(text: str, limit: int = 60) -> str:
+    """Shorten text to its first line, for use as a title.
+
+    Args:
+        text: The text.
+        limit: The most characters to keep.
+
+    Returns:
+        The first line with its whitespace collapsed, cut with "…" if it is too long.
+    """
     line = " ".join(text.split("\n", 1)[0].split())
     return line if len(line) <= limit else line[:limit - 1] + "…"
 
 
 def parse_chat(rec, line: int) -> Chat:
-    """Check one JSON line and turn it into a Chat. Raises Unreadable."""
+    """Check one JSON line and turn it into a Chat.
+
+    Args:
+        rec: The line's parsed JSON.
+        line: The line number, for reporting.
+
+    Returns:
+        The checked chat.
+
+    Raises:
+        Unreadable: The line can't be imported as a chat.
+    """
     if not isinstance(rec, dict):
         raise Unreadable("not a JSON object")
     if not _storable(rec):
@@ -318,7 +431,18 @@ def parse_chat(rec, line: int) -> Chat:
 
 
 def read_chats(path: Path) -> tuple[list[Chat], list[str]]:
-    """The chats in a JSONL file, and a problem description for each line skipped."""
+    """Read the chats in a JSONL file.
+
+    Args:
+        path: The file.
+
+    Returns:
+        The chats, and a problem description for each line skipped.
+
+    Raises:
+        Unreadable: The file is a JSON array instead of JSONL.
+        OSError: The file can't be read.
+    """
     chats, problems = [], []
     with open(path, "rb") as f:
         # Split on "\n" only: a JSON string can hold U+2028 and friends unescaped.
@@ -346,15 +470,35 @@ def read_chats(path: Path) -> tuple[list[Chat], list[str]]:
 
 
 def already_present(db: DB, chats: list[Chat]) -> list[tuple]:
-    """(existing chat row, Chat) for each chat whose id is already in the database."""
+    """Find the chats whose id is already in the database.
+
+    Args:
+        db: The database.
+        chats: The chats read from the file.
+
+    Returns:
+        The existing chat row and the file's Chat, for each such chat.
+    """
     return [(row, c) for c in chats if (row := db.find_chat_by_uuid(c.id))]
 
 
 def import_chats(db: DB, chats: list[Chat], *, update: bool = False) -> dict:
-    """Store the chats. A chat already present is skipped: the file could name one of your
-    chats by its id and slip a summary or system prompt into its prompts. With update=True
-    it is replaced whole (messages, title, system prompt, summary), after the caller has
-    listed it and asked."""
+    """Store the chats.
+
+    A chat already present is skipped: the file could name one of your chats by its id and
+    slip a summary or system prompt into its prompts. With update=True it is replaced whole
+    (messages, title, system prompt, summary), after the caller has listed it and asked.
+    Each chat is stored in one transaction.
+
+    Args:
+        db: The database.
+        chats: The chats read from the file.
+        update: Replace chats that are already present.
+
+    Returns:
+        Counts of chats "imported", "updated", "skipped" and "empty", and "notes": what
+        was skipped inside them, by reason.
+    """
     stats = {"imported": 0, "updated": 0, "skipped": 0, "empty": 0, "notes": Counter()}
     for c in chats:
         existing = db.find_chat_by_uuid(c.id)
@@ -396,9 +540,20 @@ def import_chats(db: DB, chats: list[Chat], *, update: bool = False) -> dict:
 
 
 def read_memories(path: Path) -> tuple[list[dict], list[str]]:
-    """The memories in an amoeba memories export (a JSON list), checked: each is a dict with
-    id, content (stripped), chat (the chat's id, or None for all chats) and times. Also a
-    problem description for each entry skipped."""
+    """Read the memories in an amoeba memories export (a JSON list).
+
+    Args:
+        path: The file.
+
+    Returns:
+        The memories, checked: each is a dict with id, content (stripped), chat (the
+        chat's id, or None for all chats) and times. Also a problem description for each
+        entry skipped.
+
+    Raises:
+        Unreadable: The file isn't JSON or isn't a list.
+        OSError: The file can't be read.
+    """
     try:
         data = json.loads(Path(path).read_bytes().removeprefix(b"\xef\xbb\xbf"))
     except (ValueError, RecursionError):
@@ -423,10 +578,20 @@ def read_memories(path: Path) -> tuple[list[dict], list[str]]:
 
 
 def new_memories(db: DB, memories: list[dict]) -> tuple[list[dict], Counter]:
-    """The memories importing would add, each with "chat_row" (None for all chats), and
-    why the others are left out. Left out: memories already here (same id, or the same text
-    for the same chats), ones you deleted, and chat-only memories whose chat isn't here
-    (made global they would go into every chat)."""
+    """Work out which memories importing would add.
+
+    Left out: memories already here (same id, or the same text for the same chats), ones you
+    deleted, and chat-only memories whose chat isn't here (made global they would go into
+    every chat).
+
+    Args:
+        db: The database.
+        memories: The memories from read_memories.
+
+    Returns:
+        The memories to add, each with "chat_row" (None for all chats), and counts of
+        those left out, by reason.
+    """
     out, why = [], Counter()
     have = {(m["chat_id"], m["content"].strip()) for m in db.memories(all_chats=True)}
     seen = set()
@@ -453,7 +618,15 @@ def new_memories(db: DB, memories: list[dict]) -> tuple[list[dict], Counter]:
 
 
 def import_memories(db: DB, memories: list[dict]) -> int:
-    """Store memories that new_memories returned."""
+    """Store memories that new_memories returned.
+
+    Args:
+        db: The database.
+        memories: The memories to add.
+
+    Returns:
+        How many were stored.
+    """
     for m in memories:
         db.add_memory(m["content"], chat_id=m["chat_row"]["id"] if m["chat_row"] else None,
                       uuid=m["id"], created_at=m["created_at"], updated_at=m["updated_at"])

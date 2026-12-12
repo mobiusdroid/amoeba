@@ -14,6 +14,16 @@ from amoeba.wrap import safe, when
 
 
 def _parse_selection(text: str, n: int) -> list[int]:
+    """Turn a typed selection like "1,3-5" or "all" into list indexes.
+
+    Args:
+        text: The selection: numbers and ranges separated by commas or spaces, or "all"
+            or "*". Parts that aren't numbers or ranges are ignored.
+        n: How many items there are to pick from.
+
+    Returns:
+        The 0-based indexes picked, sorted, without duplicates or indexes out of range.
+    """
     text = text.strip().lower()
     if text in ("all", "*"):
         return list(range(n))
@@ -29,7 +39,16 @@ def _parse_selection(text: str, n: int) -> list[int]:
 
 
 def cmd_import_chats(args, cfg) -> int:
-    """amoeba import chats FILE: amoeba's JSONL, or OpenAI-format chats from other tools."""
+    """Run `amoeba import chats FILE`: amoeba's JSONL, or OpenAI-format chats.
+
+    Args:
+        args: The parsed command line: file, match, list, select and update.
+        cfg: The loaded config.
+
+    Returns:
+        The exit status: 1 if the file can't be read, the user declines replacing chats, or
+        every line was unreadable and nothing was imported; otherwise 0.
+    """
     from amoeba import importers
     from amoeba.repl import ask_yes
     path = Path(args.file).expanduser()
@@ -78,8 +97,18 @@ def cmd_import_chats(args, cfg) -> int:
 
 
 def cmd_import_memories(args, cfg) -> int:
-    """amoeba import memories FILE: lists what would be added and asks. Memories go into
-    every chat's prompt (or every prompt of their chat), so a file never adds them unseen."""
+    """Run `amoeba import memories FILE`: list what would be added and ask first.
+
+    Memories go into every chat's prompt (or every prompt of their chat), so a file never
+    adds them unseen.
+
+    Args:
+        args: The parsed command line: file.
+        cfg: The loaded config.
+
+    Returns:
+        The exit status: 1 if the file can't be read or the user declines; otherwise 0.
+    """
     from amoeba import importers
     from amoeba.repl import ask_yes
     path = Path(args.file).expanduser()
@@ -114,8 +143,18 @@ def cmd_import_memories(args, cfg) -> int:
 
 
 def _may_write(paths: list[Path], force: bool) -> bool:
-    """Whether an export or backup may go ahead: never through a symbolic link, and only
-    replacing existing files after a yes (or with --force)."""
+    """Decide whether an export or backup may go ahead.
+
+    It never writes through a symbolic link, and only replaces existing files after a yes
+    (or with --force). Why it may not is printed to stderr.
+
+    Args:
+        paths: The files the export or backup would write.
+        force: Whether --force was given.
+
+    Returns:
+        True if it may write.
+    """
     from amoeba.private import UnsafeTarget, existing
     try:
         if force:
@@ -132,6 +171,16 @@ def _may_write(paths: list[Path], force: bool) -> bool:
 
 
 def cmd_export(args, cfg) -> int:
+    """Run `amoeba export chats|memories`.
+
+    Args:
+        args: The parsed command line: what, format, chat, output and force.
+        cfg: The loaded config.
+
+    Returns:
+        The exit status: 1 if a chat doesn't exist or the files may not be written;
+        otherwise 0.
+    """
     db = DB(cfg.db_path)
     stamp = datetime.now().strftime("%Y%m%d-%H%M")
     if args.what == "memories":
@@ -158,6 +207,14 @@ def cmd_export(args, cfg) -> int:
 
 
 def main(argv: list[str] | None = None) -> int:
+    """Parse the command line and run the command, or start a chat.
+
+    Args:
+        argv: The arguments, without the program name; sys.argv[1:] if None.
+
+    Returns:
+        The exit status.
+    """
     p = argparse.ArgumentParser(prog="amoeba", description="Minimal terminal chat for llama-server.")
     p.add_argument("--config", help=f"config file (default {config_mod.CONFIG_PATH})")
     sub = p.add_subparsers(dest="cmd", metavar="command")

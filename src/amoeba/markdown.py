@@ -46,7 +46,14 @@ _HIDDEN = re.compile("[\u00ad\u061c\u115f\u1160\u180e\u200b-\u200f\u202a-\u202e"
 
 
 def reveal(text: str) -> str:
-    """Code with its invisible/direction characters replaced by visible ⟨U+XXXX⟩ markers."""
+    """Replace the invisible and direction-changing characters in code with visible markers.
+
+    Args:
+        text: The code.
+
+    Returns:
+        The code with each such character shown as ⟨U+XXXX⟩.
+    """
     return _HIDDEN.sub(lambda m: f"⟨U+{ord(m.group()):04X}⟩", text)
 
 RESET = "\x1b[0m"
@@ -54,6 +61,11 @@ DEFAULT_CODE_THEME = "monokai"
 
 
 def _width() -> int:
+    """Get the width for --- rules: the terminal's, at most 80 columns.
+
+    Returns:
+        The width in columns.
+    """
     return min(shutil.get_terminal_size((80, 24)).columns, 80)
 
 
@@ -62,13 +74,24 @@ class CodeHighlighter:
 
     Each line is highlighted together with up to CONTEXT lines before it, so state that
     spans lines (multi-line strings and comments) is coloured correctly while the cost per
-    line stays bounded."""
+    line stays bounded.
+
+    Attributes:
+        lines: The block's lines so far.
+        syntax: The rich Syntax used for highlighting, or None if rich isn't installed.
+    """
 
     CONTEXT = 50
 
     _console = None
 
     def __init__(self, lang: str, theme: str = DEFAULT_CODE_THEME):
+        """Create a highlighter for one code block.
+
+        Args:
+            lang: The language named on the opening fence; "" for plain text.
+            theme: The Pygments style; DEFAULT_CODE_THEME if it is unknown.
+        """
         self.lines: list[str] = []
         try:
             from rich.syntax import Syntax  # imported on first use: keeps startup fast
@@ -82,7 +105,15 @@ class CodeHighlighter:
                                  background_color="default")
 
     def line(self, text: str) -> str:
-        """ANSI for one more line of the block (no newline)."""
+        """Highlight one more line of the block.
+
+        Args:
+            text: The line, without its newline.
+
+        Returns:
+            The line as ANSI text, without a newline; unchanged if it is blank or rich isn't
+            installed.
+        """
         self.lines.append(text)
         if not text.strip() or self.syntax is None:
             return text
@@ -91,7 +122,14 @@ class CodeHighlighter:
         return self._ansi(highlighted.split("\n", allow_blank=True)[len(window) - 1])
 
     def block(self, lines: list[str]) -> list[str]:
-        """ANSI for a whole block at once (one highlighting pass)."""
+        """Highlight a whole block at once (one highlighting pass).
+
+        Args:
+            lines: The block's lines.
+
+        Returns:
+            The lines as ANSI text; blank lines unchanged.
+        """
         if self.syntax is None:
             return lines
         highlighted = self.syntax.highlight("\n".join(lines)).split("\n", allow_blank=True)
@@ -100,6 +138,14 @@ class CodeHighlighter:
 
     @classmethod
     def _ansi(cls, text) -> str:
+        """Turn rich Text into ANSI codes for the terminal's colour depth.
+
+        Args:
+            text: The highlighted rich Text.
+
+        Returns:
+            The ANSI text.
+        """
         from rich.console import Console
         if cls._console is None:
             # Colour depth is detected from the environment ($COLORTERM / $TERM).
@@ -110,7 +156,9 @@ class CodeHighlighter:
 
 
 class Renderer:
-    """Feed text with feed(); call finish() at the end. Both return ANSI text to print.
+    """Render streamed Markdown as ANSI text for the terminal.
+
+    Feed text with feed(); call finish() at the end. Both return ANSI text to print.
 
     whole=True (used by render()): the text is all there already, so each code block is
     highlighted in one pass when it closes instead of line by line.
@@ -129,6 +177,14 @@ class Renderer:
 
     def __init__(self, width: int | None = None, code_theme: str = DEFAULT_CODE_THEME,
                  whole: bool = False):
+        """Create a renderer.
+
+        Args:
+            width: The width of --- rules; the terminal's, at most 80, if None.
+            code_theme: The Pygments style for code blocks.
+            whole: Whether the whole text is fed at once, so code blocks are highlighted in
+                one pass.
+        """
         self.width = width
         self.code_theme = code_theme
         self.whole = whole
@@ -150,6 +206,11 @@ class Renderer:
         self.cur_sgr = ""
 
     def _sgr(self) -> str:
+        """Build the style codes for the current inline styles.
+
+        Returns:
+            The SGR escape codes, or "" for plain text.
+        """
         codes = []
         if self.code:
             codes.append("36")
@@ -164,6 +225,11 @@ class Renderer:
         return "".join(f"\x1b[{c}m" for c in dict.fromkeys(codes))
 
     def _emit(self, text: str):
+        """Output visible text in the current style.
+
+        Args:
+            text: The text.
+        """
         if not text:
             return
         sgr = self._sgr()
@@ -174,14 +240,22 @@ class Renderer:
         self.prev = text[-1]
 
     def _raw(self, text: str):
-        """Styling codes / decorations, outside the current style."""
+        """Output styling codes or decorations, outside the current style.
+
+        Args:
+            text: What to output.
+        """
         if self.cur_sgr:
             self.out.append(RESET)
             self.cur_sgr = ""
         self.out.append(text)
 
     def _fence(self):
-        """Print a finished ``` line (dimmed, as written)."""
+        """Print a finished ``` line (dimmed, as written).
+
+        An opening fence starts highlighting in its language; a closing one prints the block
+        held back with whole=True.
+        """
         p, self.prefix, self.fence_line = self.prefix, "", False
         if self.in_code_block:
             self.fence_indent = len(p) - len(p.lstrip(" "))
@@ -192,7 +266,10 @@ class Renderer:
         self._raw("\x1b[2m" + p.strip() + RESET)
 
     def _end_code_line(self):
-        """Print the finished code line, highlighted, for the Wrapper to leave as is."""
+        """Print the finished code line, highlighted, for the Wrapper to leave as is.
+
+        With whole=True it is held back until the block closes.
+        """
         text, self.code_line = reveal("".join(self.code_line)), []
         if self.whole:
             self.pending_code.append(text)
@@ -200,22 +277,45 @@ class Renderer:
             self._raw(VERBATIM_START + self.highlighter.line(text) + RESET + VERBATIM_END)
 
     def _flush_code(self, newline: bool):
+        """Print the code lines held back with whole=True, highlighted in one pass.
+
+        Args:
+            newline: Whether to end the block with a newline.
+        """
         if self.pending_code:
             lines, self.pending_code = self.highlighter.block(self.pending_code), []
             self._raw("\n".join(VERBATIM_START + l + RESET + VERBATIM_END for l in lines)
                       + ("\n" if newline else ""))
 
     def _take(self) -> str:
+        """Take what has been rendered so far.
+
+        Returns:
+            The ANSI text, which is then cleared.
+        """
         s = "".join(self.out)
         self.out.clear()
         return s
 
     def feed(self, text: str) -> str:
+        """Render more text.
+
+        Args:
+            text: The next piece of the Markdown; control characters are removed.
+
+        Returns:
+            The ANSI text that can be printed now.
+        """
         for ch in safe(text):               # the text is untrusted: no control characters
             self._char(ch)
         return self._take()
 
     def finish(self) -> str:
+        """Render whatever is still held back at the end of the text.
+
+        Returns:
+            The rest of the ANSI text, ending with a style reset.
+        """
         if self.fence_line:
             self._fence()
         elif self.prefix:
@@ -230,6 +330,11 @@ class Renderer:
         return self._take()
 
     def _char(self, ch: str):
+        """Take one character of input.
+
+        Args:
+            ch: The character.
+        """
         if self.fence_line:
             if ch == "\n":
                 self._fence()
@@ -267,7 +372,12 @@ class Renderer:
         self._inline(ch)
 
     def _end_prefix(self, final: bool = False):
-        """Decide what the held-back start of the line was, then print it."""
+        """Decide what the held-back start of the line was, then print it.
+
+        Args:
+            final: Whether the line ends here, so the prefix is the whole line (needed to
+                recognise a --- rule).
+        """
         p, self.prefix = self.prefix, ""
         self.line_start = False
         if self.in_code_block:
@@ -295,6 +405,12 @@ class Renderer:
             self._inline(ch)
 
     def _newline(self, code_line: bool = True):
+        """End the current line.
+
+        Args:
+            code_line: Whether, in a code block, the line just ended is a code line (False for
+                a fence line).
+        """
         # Inline styles don't carry over to the next line (an unclosed '**' would
         # otherwise turn the rest of the reply bold).
         self.heading = 0
@@ -310,6 +426,11 @@ class Renderer:
         self.prev = " "
 
     def _inline(self, ch: str):
+        """Take one character of a line's text, handling code spans, escapes and '*'.
+
+        Args:
+            ch: The character.
+        """
         if self.in_code_block:
             self.code_line.append(ch)
             return
@@ -337,7 +458,11 @@ class Renderer:
             self._emit(ch)
 
     def _flush_stars(self, nxt: str | None):
-        """Resolve a run of '*' now that the next character (None = end of line) is known."""
+        """Resolve a run of '*' now that the next character is known.
+
+        Args:
+            nxt: The character after the run; None at the end of a line.
+        """
         n, self.stars = self.stars, 0
         if not n:
             return
@@ -363,5 +488,15 @@ class Renderer:
 
 
 def render(text: str, width: int | None = None, code_theme: str = DEFAULT_CODE_THEME) -> str:
+    """Render a whole Markdown text at once.
+
+    Args:
+        text: The Markdown.
+        width: The width of --- rules; the terminal's, at most 80, if None.
+        code_theme: The Pygments style for code blocks.
+
+    Returns:
+        The ANSI text.
+    """
     r = Renderer(width, code_theme, whole=True)
     return r.feed(text) + r.finish()

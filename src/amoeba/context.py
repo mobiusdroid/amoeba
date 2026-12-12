@@ -26,6 +26,17 @@ OVERFLOW_TARGET = 0.7
 
 
 def system_text(cfg: Config, chat, memories, include_summary: bool = True) -> str:
+    """Build the system message: system prompt, then memories, then the summary.
+
+    Args:
+        cfg: The settings; its system_prompt is used if the chat has none of its own.
+        chat: The chat's database row.
+        memories: The memory rows to include.
+        include_summary: Whether to add the chat's summary, if it has one.
+
+    Returns:
+        The parts that aren't empty, separated by blank lines; "" if there are none.
+    """
     parts = []
     prompt = chat["system_prompt"] if chat["system_prompt"] is not None else cfg.system_prompt
     if prompt and prompt.strip():
@@ -40,8 +51,19 @@ def system_text(cfg: Config, chat, memories, include_summary: bool = True) -> st
 
 
 def message_payload(msg, attachments, send_images: bool = True) -> dict:
-    """One stored message (+ its attachments) as an OpenAI-style message. With
-    send_images=False, images are replaced by a fixed note (see chat_items)."""
+    """Turn one stored message and its attachments into an OpenAI-style message.
+
+    Text attachments come before the message text; a missing image becomes a short note.
+
+    Args:
+        msg: The message's database row.
+        attachments: The message's attachment rows.
+        send_images: Whether images are sent; if False they are replaced by a fixed note
+            (see chat_items).
+
+    Returns:
+        The message, with plain text content, or a list of parts if it has images.
+    """
     prefix, images = [], []
     for a in attachments:
         if a["kind"] == "text":
@@ -64,11 +86,29 @@ def message_payload(msg, attachments, send_images: bool = True) -> dict:
 
 
 def _parts(content) -> list:
+    """Turn message content into a list of parts.
+
+    Args:
+        content: A string or a list of parts.
+
+    Returns:
+        The parts; a string becomes a single text part.
+    """
     return [{"type": "text", "text": content}] if isinstance(content, str) else list(content)
 
 
 def merge_same_role(messages: list[dict]) -> list[dict]:
-    """Many chat templates require user/assistant alternation; merge consecutive same-role turns."""
+    """Merge consecutive messages from the same role into one.
+
+    Many chat templates require user/assistant alternation. Text is joined with a blank
+    line; content with images is joined as parts. The input is not modified.
+
+    Args:
+        messages: The messages, in OpenAI chat format.
+
+    Returns:
+        The merged messages.
+    """
     out: list[dict] = []
     for m in messages:
         if out and out[-1]["role"] == m["role"]:
@@ -83,6 +123,14 @@ def merge_same_role(messages: list[dict]) -> list[dict]:
 
 
 def _text_len(content) -> tuple[int, int]:
+    """Count the characters and images in message content.
+
+    Args:
+        content: A string or a list of parts.
+
+    Returns:
+        The number of text characters and the number of images.
+    """
     if isinstance(content, str):
         return len(content), 0
     chars = sum(len(p.get("text", "")) for p in content if p.get("type") == "text")
@@ -92,14 +140,37 @@ def _text_len(content) -> tuple[int, int]:
 
 @dataclass
 class Estimator:
-    """Rough token estimate, calibrated from the server's real prompt token counts."""
+    """Rough token estimate, calibrated from the server's real prompt token counts.
+
+    Attributes:
+        chars_per_token: How many characters of text make one token.
+    """
     chars_per_token: float = DEFAULT_CHARS_PER_TOKEN
 
     def tokens(self, content) -> int:
+        """Estimate how many tokens message content takes.
+
+        Args:
+            content: A string or a list of parts.
+
+        Returns:
+            The estimate: text by chars_per_token, IMAGE_TOKEN_ESTIMATE per image, plus 8 for
+            the message's framing.
+        """
         chars, images = _text_len(content)
         return int(chars / self.chars_per_token) + images * IMAGE_TOKEN_ESTIMATE + 8
 
     def calibrate(self, chars: int, images: int, actual_tokens: int):
+        """Adjust chars_per_token from a prompt's real token count.
+
+        Prompts with 2000 characters or fewer are ignored, and the ratio is kept between 1.5
+        and 6 characters per token.
+
+        Args:
+            chars: The prompt's text characters.
+            images: The prompt's images.
+            actual_tokens: The prompt's size in tokens as the server counted it.
+        """
         text_tokens = actual_tokens - images * IMAGE_TOKEN_ESTIMATE
         if chars > 2000 and text_tokens > 0:
             self.chars_per_token = min(6.0, max(1.5, chars / text_tokens))
@@ -107,16 +178,37 @@ class Estimator:
 
 @dataclass
 class Item:
+    """One message ready to send, with its estimated cost.
+
+    Attributes:
+        msg: The message's database row.
+        payload: The message in OpenAI chat format.
+        cost: The estimated tokens it takes.
+    """
+
     msg: object
     payload: dict
     cost: int
 
 
 def chat_items(db: DB, chat_id: int, est: Estimator, images_kept: int = 1) -> list[Item]:
-    """Only the images_kept most recent messages with images send them. Older images become
-    a short text note: the vision encoder may run on the CPU (~a minute per image), and every
-    image in the prompt is re-encoded whenever the server's cache is lost (restart, compaction
-    of a gap, another slot). The note text is fixed, so the prompt stays cache-friendly."""
+    """Turn a chat's user and assistant messages into items ready to send.
+
+    Empty assistant messages are skipped. Only the images_kept most recent messages with
+    images send them. Older images become a short text note: the vision encoder may run on
+    the CPU (~a minute per image), and every image in the prompt is re-encoded whenever the
+    server's cache is lost (restart, compaction of a gap, another slot). The note text is
+    fixed, so the prompt stays cache-friendly.
+
+    Args:
+        db: The database.
+        chat_id: The chat.
+        est: The token estimator.
+        images_kept: How many recent messages with images send them.
+
+    Returns:
+        The items, oldest first.
+    """
     attachments = db.attachments_for_chat(chat_id)
     msgs = [m for m in db.messages(chat_id) if m["role"] in ("user", "assistant")
             and not (m["role"] == "assistant" and not m["content"].strip())]
@@ -132,7 +224,16 @@ def chat_items(db: DB, chat_id: int, est: Estimator, images_kept: int = 1) -> li
 
 
 def limits(cfg: Config, n_ctx: int) -> tuple[int, int, int]:
-    """(context limit, tokens reserved for the reply, budget for the prompt)."""
+    """Work out the context size and how it is split between prompt and reply.
+
+    Args:
+        cfg: The settings: context_limit and reply_reserve are used.
+        n_ctx: The server's context size; 0 if unknown.
+
+    Returns:
+        The context limit, the tokens reserved for the reply (at most a quarter of it), and
+        the budget for the prompt.
+    """
     limit = cfg.context_limit or n_ctx or FALLBACK_CONTEXT
     if n_ctx:
         limit = min(limit, n_ctx)
@@ -141,6 +242,16 @@ def limits(cfg: Config, n_ctx: int) -> tuple[int, int, int]:
 
 
 def start_index(chat, items: list[Item]) -> int:
+    """Find the index of the chat's first verbatim message among its items.
+
+    Args:
+        chat: The chat's database row; its context_start_id is used.
+        items: The chat's items, from chat_items.
+
+    Returns:
+        The index of the first item at or after context_start_id; 0 if the chat has no start
+        set, and the last item if the start is past the end.
+    """
     if not chat["context_start_id"] or not items:
         return 0
     return next((i for i, it in enumerate(items) if it.msg["id"] >= chat["context_start_id"]),
@@ -148,8 +259,18 @@ def start_index(chat, items: list[Item]) -> int:
 
 
 def tail_start(items: list[Item], max_tokens: int, earliest: int = 0) -> int:
-    """Index where a verbatim tail of at most max_tokens begins (always keeps the last
-    user message, and starts on a user message)."""
+    """Find where a verbatim tail of at most max_tokens begins.
+
+    The tail always keeps the last user message, and starts on a user message.
+
+    Args:
+        items: The chat's items.
+        max_tokens: The most tokens the tail may take.
+        earliest: The tail may not start before this index.
+
+    Returns:
+        The index the tail starts at.
+    """
     i, total = len(items), 0
     while i > earliest and total + items[i - 1].cost <= max_tokens:
         i -= 1
@@ -162,7 +283,16 @@ def tail_start(items: list[Item], max_tokens: int, earliest: int = 0) -> int:
 
 
 def gap_count(chat, items: list[Item], start: int) -> int:
-    """Messages that are neither covered by the summary nor sent verbatim."""
+    """Count the messages that are neither covered by the summary nor sent verbatim.
+
+    Args:
+        chat: The chat's database row; its summary_upto_id is used.
+        items: The chat's items.
+        start: The index of the first verbatim item.
+
+    Returns:
+        How many items before start come after the last one the summary covers.
+    """
     upto = chat["summary_upto_id"] or 0
     return sum(1 for it in items[:start] if it.msg["id"] > upto)
 
@@ -202,8 +332,23 @@ class Built:
 
 def build(cfg: Config, db: DB, chat_id: int, n_ctx: int, est: Estimator,
           extra_user: str | None = None, budget: int | None = None) -> Built:
-    """Assemble the prompt. extra_user appends a (not stored) user message at the end;
-    budget overrides the usual prompt budget (compaction knows its own output size)."""
+    """Assemble the prompt for the next request.
+
+    If the history no longer fits the budget, the start jumps forward and is saved to the
+    chat, so following turns keep the same prefix.
+
+    Args:
+        cfg: The settings.
+        db: The database.
+        chat_id: The chat.
+        n_ctx: The server's context size; 0 if unknown.
+        est: The token estimator.
+        extra_user: A user message to append at the end without storing it, or None.
+        budget: Overrides the usual prompt budget (compaction knows its own output size).
+
+    Returns:
+        The prompt with its size and the numbers behind it.
+    """
     chat = db.get_chat(chat_id)
     sys_text = system_text(cfg, chat, db.memories(chat_id))
     items = chat_items(db, chat_id, est, cfg.images_kept)

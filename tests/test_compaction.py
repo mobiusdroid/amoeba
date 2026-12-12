@@ -30,15 +30,29 @@ REPLY = "SUMMARY:\n- we talked about tea\nNEW MEMORIES:\n- likes green tea\n- li
     ("", "", []),
 ])
 def test_parse(text, summary, memories):
+    """Summaries and memory suggestions are found under any common heading style."""
     assert compaction.parse(text) == (summary, memories)
 
 
 def test_parse_keeps_summary_bullets_that_mention_memories():
+    """A summary line mentioning "new memories" isn't taken for the memories heading."""
     s, m = compaction.parse("SUMMARY:\n- talked about new memories of school\nNEW MEMORIES:\nNONE")
     assert "new memories of school" in s and m == []
 
 
 def run(cfg, db, client, chat_id, **kw):
+    """Run a compaction with a fresh estimator and an 8192-token server.
+
+    Args:
+        cfg: The settings.
+        db: The database.
+        client: The (fake) server connection.
+        chat_id: The chat to compact.
+        **kw: Further arguments for compaction.run, such as cancel or progress.
+
+    Returns:
+        The compaction's result.
+    """
     return compaction.run(cfg, db, client, chat_id, Estimator(), N_CTX, **kw)
 
 
@@ -58,6 +72,7 @@ def test_normal_compaction_reuses_the_cached_prompt(db, cfg):
 
 
 def test_normal_compaction_saves_summary_and_moves_start(db, cfg):
+    """A compaction saves the summary and moves the chat's start forward."""
     chat_id = db.create_chat()
     ids = add_turns(db, chat_id, 6, size=400)
     cfg.compact_keep = 0.05                                   # keep only the last exchange or so
@@ -71,6 +86,7 @@ def test_normal_compaction_saves_summary_and_moves_start(db, cfg):
 
 
 def test_memory_suggestions_are_queued_and_deduplicated(db, cfg):
+    """Suggested memories are queued unless already a memory or already queued."""
     chat_id = db.create_chat()
     add_turns(db, chat_id, 3)
     db.add_memory("Likes green tea")                          # already known (case ignored)
@@ -83,6 +99,7 @@ def test_memory_suggestions_are_queued_and_deduplicated(db, cfg):
 
 
 def test_nothing_to_compact(db, cfg):
+    """An empty chat isn't compacted and nothing is sent."""
     chat_id = db.create_chat()
     client = FakeClient(REPLY)
     res = run(cfg, db, client, chat_id)
@@ -90,6 +107,16 @@ def test_nothing_to_compact(db, cfg):
 
 
 def _snapshot(db, chat_id):
+    """Capture what a compaction can change in a chat.
+
+    Args:
+        db: The database.
+        chat_id: The chat.
+
+    Returns:
+        The summary, the id it covers up to, the context start and the number of queued
+        suggestions.
+    """
     c = db.get_chat(chat_id)
     return c["summary"], c["summary_upto_id"], c["context_start_id"], len(db.suggestions())
 
@@ -101,6 +128,7 @@ def _snapshot(db, chat_id):
     (httpx.ConnectError("refused"), "compaction failed: refused"),
 ])
 def test_failures_change_nothing(db, cfg, reply, expect):
+    """Empty replies and server errors leave the chat exactly as it was."""
     chat_id = db.create_chat()
     add_turns(db, chat_id, 4)
     before = _snapshot(db, chat_id)
@@ -110,6 +138,7 @@ def test_failures_change_nothing(db, cfg, reply, expect):
 
 
 def test_cancel_changes_nothing(db, cfg):
+    """Cancelling before the reply leaves the chat exactly as it was."""
     chat_id = db.create_chat()
     add_turns(db, chat_id, 4)
     before = _snapshot(db, chat_id)
@@ -121,6 +150,7 @@ def test_cancel_changes_nothing(db, cfg):
 
 
 def test_progress_is_reported(db, cfg):
+    """Progress is reported while the prompt is read and the summary written."""
     chat_id = db.create_chat()
     add_turns(db, chat_id, 2)
     seen = []
@@ -130,7 +160,14 @@ def test_progress_is_reported(db, cfg):
 
 def _chat_with_gap(db):
     """Summary covers the first 2 exchanges, the context starts at exchange 4:
-    exchange 3 (messages 4-5) is the gap."""
+    exchange 3 (messages 4-5) is the gap.
+
+    Args:
+        db: The database.
+
+    Returns:
+        The chat's id and its message ids.
+    """
     chat_id = db.create_chat()
     ids = add_turns(db, chat_id, 6)
     db.set_summary(chat_id, "old summary", ids[3])
@@ -139,6 +176,7 @@ def _chat_with_gap(db):
 
 
 def test_gap_is_summarized_in_one_pass_when_it_fits(db, cfg):
+    """A gap that fits in one request is summarized with the rest in a single pass."""
     chat_id, ids = _chat_with_gap(db)
     client = FakeClient(REPLY)
     res = run(cfg, db, client, chat_id)
@@ -152,6 +190,7 @@ def test_gap_is_summarized_in_one_pass_when_it_fits(db, cfg):
 
 
 def test_large_gap_is_summarized_in_chunks(db):
+    """A gap too large for one request is summarized in chunks that each fit."""
     cfg = Config(context_limit=1200, reply_reserve=100, summary_words=50)
     chat_id = db.create_chat()
     ids = add_turns(db, chat_id, 12, size=300)       # ~100 tokens per message
@@ -167,6 +206,7 @@ def test_large_gap_is_summarized_in_chunks(db):
 
 
 def test_cancel_between_chunks_keeps_finished_parts(db):
+    """Cancelling between chunks keeps the parts already summarized."""
     cfg = Config(context_limit=1200, reply_reserve=100, summary_words=50)
     chat_id = db.create_chat()
     ids = add_turns(db, chat_id, 12, size=300)
@@ -174,7 +214,18 @@ def test_cancel_between_chunks_keeps_finished_parts(db):
     cancel = threading.Event()
 
     class CancelAfterFirst(FakeClient):
+        """A FakeClient that sets the cancel event once its first request is done."""
+
         def stream_chat(self, messages, **extra):
+            """Set the cancel event on every request after the first, then reply like FakeClient.
+
+            Args:
+                messages: The request's messages.
+                **extra: Further request fields.
+
+            Yields:
+                The FakeClient's events.
+            """
             if self.calls:
                 cancel.set()
             yield from super().stream_chat(messages, **extra)
@@ -187,6 +238,7 @@ def test_cancel_between_chunks_keeps_finished_parts(db):
 
 
 def test_warm_cache_sends_the_next_prompt_with_one_token(db, cfg):
+    """warm_cache sends the next turn's exact prompt with a 1-token reply."""
     chat_id = db.create_chat()
     add_turns(db, chat_id, 2)
     client = FakeClient("x")
@@ -196,6 +248,7 @@ def test_warm_cache_sends_the_next_prompt_with_one_token(db, cfg):
 
 
 def test_warm_cache_ignores_server_errors(db, cfg):
+    """warm_cache ignores server errors."""
     chat_id = db.create_chat()
     add_turns(db, chat_id, 1)
     compaction.warm_cache(cfg, db, FakeClient(ServerError("down")), chat_id, Estimator(), N_CTX)

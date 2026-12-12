@@ -52,11 +52,28 @@ NEW MEMORIES:
 # as part of it, as they did with the regexes.
 
 def _deco(text: str, chars: str = "#*_") -> bool:
+    """Check whether text is only decoration around a heading.
+
+    Args:
+        text: The text, usually one line.
+        chars: The characters that count as decoration, besides whitespace.
+
+    Returns:
+        True if text has nothing but whitespace and those characters.
+    """
     return all(c.isspace() or c in chars for c in text)
 
 
 def _is_heading(line: str, word: str) -> bool:
-    """True for a line like "NEW MEMORIES:", "## Summary" or "**SUMMARY:**"."""
+    """Check whether a line is a heading like "NEW MEMORIES:", "## Summary" or "**SUMMARY:**".
+
+    Args:
+        line: The line.
+        word: The heading's text in capitals, e.g. "NEW MEMORIES".
+
+    Returns:
+        True if the line is that word, in any case, with only decoration and a colon around it.
+    """
     i, j = 0, len(line)
     while i < j and (line[i].isspace() or line[i] in "#*_"):
         i += 1
@@ -70,7 +87,14 @@ def _is_heading(line: str, word: str) -> bool:
 
 
 def _drop_summary_heading(text: str) -> str:
-    """Remove a leading SUMMARY heading, with the decoration lines around it."""
+    """Remove a leading SUMMARY heading, with the decoration lines around it.
+
+    Args:
+        text: The summary part of the reply.
+
+    Returns:
+        The text after the heading, or text unchanged if it doesn't start with one.
+    """
     p, n = 0, len(text)
     while p < n and (text[p].isspace() or text[p] in "#*_"):
         p += 1
@@ -108,10 +132,19 @@ class Result:
 
 
 class Cancelled(Exception):
-    pass
+    """The user cancelled the compaction."""
 
 
 def parse(text: str) -> tuple[str, list[str]]:
+    """Split the model's compaction reply into the summary and memory suggestions.
+
+    Args:
+        text: The reply.
+
+    Returns:
+        The summary (without its heading) and the suggested memories (without NONE). The
+        summary is the whole reply if it has no NEW MEMORIES heading.
+    """
     lines = text.split("\n")
     at = next((i for i, ln in enumerate(lines) if _is_heading(ln, "NEW MEMORIES")), None)
     if at is None:
@@ -129,6 +162,23 @@ def parse(text: str) -> tuple[str, list[str]]:
 
 def _ask(client: Client, messages: list[dict], max_tokens: int, cancel: threading.Event | None,
          progress: Callable[[str], None], label: str) -> str:
+    """Send a compaction request and collect the reply, reporting progress as it goes.
+
+    Args:
+        client: The server connection.
+        messages: The request's messages.
+        max_tokens: The most tokens the reply may have.
+        cancel: An event that stops the request when set, or None.
+        progress: Called with a status line as the prompt is read and the reply written.
+        label: What the status lines start with, e.g. "compacting".
+
+    Returns:
+        The reply's text.
+
+    Raises:
+        Cancelled: cancel was set.
+        RuntimeError: The request failed.
+    """
     text = []
     try:
         for kind, val in client.stream_chat(messages, max_tokens=max_tokens):
@@ -147,6 +197,27 @@ def _ask(client: Client, messages: list[dict], max_tokens: int, cancel: threadin
 def run(cfg: Config, db: DB, client: Client, chat_id: int, est: Estimator, n_ctx: int, *,
         progress: Callable[[str], None] = lambda s: None,
         cancel: threading.Event | None = None) -> Result:
+    """Compact a chat: summarize older messages and move the start of what is sent forward.
+
+    Any gap (older messages neither summarized nor sent) is summarized first. Then the whole
+    conversation is summarized, reusing the cached prompt, and only the most recent messages
+    (compact_keep of the budget) stay word for word. Memory suggestions not already known
+    are queued.
+
+    Args:
+        cfg: The settings: summary_words and compact_keep are used.
+        db: The database.
+        client: The server connection.
+        chat_id: The chat to compact.
+        est: The token estimator.
+        n_ctx: The server's context size; 0 if unknown.
+        progress: Called with status lines while it works.
+        cancel: An event that stops the compaction when set, or None.
+
+    Returns:
+        The outcome. Failures and cancelling are reported there, not raised; summary parts
+        already saved by then are kept.
+    """
     instruction = PROMPT.format(words=cfg.summary_words)
     max_out = int(cfg.summary_words * 2.2) + 400
     limit, _, budget = limits(cfg, n_ctx)
@@ -248,7 +319,21 @@ def run(cfg: Config, db: DB, client: Client, chat_id: int, est: Estimator, n_ctx
 def warm_cache(cfg: Config, db: DB, client: Client, chat_id: int, est: Estimator, n_ctx: int, *,
                progress: Callable[[str], None] = lambda s: None,
                cancel: threading.Event | None = None):
-    """Process the new prompt ahead of time so the next reply starts quickly."""
+    """Process the new prompt ahead of time so the next reply starts quickly.
+
+    It sends the next turn's prompt with a 1-token reply, so the server caches it. Errors are
+    ignored: the next reply then just processes the prompt itself.
+
+    Args:
+        cfg: The settings.
+        db: The database.
+        client: The server connection.
+        chat_id: The chat.
+        est: The token estimator.
+        n_ctx: The server's context size; 0 if unknown.
+        progress: Called with status lines while the prompt is read.
+        cancel: An event that stops the request when set, or None.
+    """
     built = build(cfg, db, chat_id, n_ctx, est)
     try:
         for kind, val in client.stream_chat(built.messages, max_tokens=1):

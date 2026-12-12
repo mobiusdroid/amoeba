@@ -22,16 +22,32 @@ NASTY = [OSC52, "\x1b]0;title\x07", "\x1b]8;;https://evil.example\x1b\\x\x1b]8;;
 
 
 def streamed(text: str) -> str:
-    """Rendered one character at a time, as a streamed reply is."""
+    """Rendered one character at a time, as a streamed reply is.
+
+    Args:
+        text: The Markdown.
+
+    Returns:
+        The rendered ANSI text.
+    """
     r = Renderer()
     return "".join(r.feed(c) for c in text) + r.finish()
 
 
 def mode(path) -> int:
+    """Get a path's permission bits.
+
+    Args:
+        path: The path.
+
+    Returns:
+        The permission bits, e.g. 0o600.
+    """
     return stat.S_IMODE(path.stat().st_mode)
 
 
 def test_safe_removes_control_characters_but_keeps_text():
+    """safe removes escapes and control characters but keeps tabs, newlines and Unicode."""
     assert safe("a\tb\nc") == "a\tb\nc"
     assert safe("héllo ✓ 日本") == "héllo ✓ 日本"
     for seq in NASTY:
@@ -44,6 +60,7 @@ def test_safe_removes_control_characters_but_keeps_text():
 @pytest.mark.parametrize("template", ["prose {} here", "**bold {}**", "```python\nx = 1 {}\n```",
                                       "```\n{}\n```", "> quote {}"])
 def test_model_text_cannot_send_escapes(seq, template):
+    """Escape sequences from the model never reach the terminal, in any Markdown context."""
     text = template.format(seq)
     for out in (render(text), streamed(text)):
         shown = wrap(out, 60, margin=3)
@@ -56,6 +73,7 @@ def test_model_text_cannot_send_escapes(seq, template):
 
 
 def test_private_helpers(tmp_path):
+    """The private file helpers create 0700 folders and 0600 files, tightening existing files."""
     d = tmp_path / "new" / "dir"
     private_dir(d)
     assert mode(d) == 0o700
@@ -74,6 +92,7 @@ def test_private_helpers(tmp_path):
 
 
 def test_database_backup_and_exports_are_private(tmp_path):
+    """The database, its WAL, backups and every export are private to the user."""
     db = DB(tmp_path / "data" / "chat.db")
     chat = db.create_chat("t")
     db.add_message(chat, "user", "hello")
@@ -94,6 +113,7 @@ def test_database_backup_and_exports_are_private(tmp_path):
 
 
 def test_existing_database_is_tightened(tmp_path):
+    """A database readable by others is made private when opened."""
     DB(tmp_path / "chat.db").close()
     (tmp_path / "chat.db").chmod(0o644)
     DB(tmp_path / "chat.db").close()
@@ -101,12 +121,14 @@ def test_existing_database_is_tightened(tmp_path):
 
 
 def test_default_config_is_private(tmp_path):
+    """The default config file and its folder are private."""
     path = tmp_path / "cfg" / "config.toml"
     assert config_mod.write_default(path)
     assert mode(path) == 0o600 and mode(path.parent) == 0o700
 
 
 def test_readable_config_with_key_warns(tmp_path, capsys):
+    """A config holding an API key that others can read gives a warning."""
     path = tmp_path / "config.toml"
     path.write_text('api_key = "k"\n')
     path.chmod(0o644)
@@ -124,15 +146,18 @@ def test_readable_config_with_key_warns(tmp_path, capsys):
     ("http://localhost.evil.com", False),
 ])
 def test_is_local(url, local):
+    """is_local recognises loopback addresses and localhost, not lookalike names."""
     assert is_local(url) is local
 
 
 @pytest.fixture(autouse=True)
 def _fresh_warnings(monkeypatch):
+    """Reset the once-per-URL unencrypted key warnings for each test."""
     monkeypatch.setattr("amoeba.client._warned_unencrypted", set())
 
 
 def test_local_server_skips_proxies_and_remote_http_warns(capsys, monkeypatch):
+    """Local servers skip proxies; a key over plain HTTP to another machine warns."""
     monkeypatch.setenv("HTTP_PROXY", "http://proxy.invalid:3128")
     with http_client("http://127.0.0.1:9931", "k") as c:
         assert not c._trust_env
@@ -151,6 +176,7 @@ def test_local_server_skips_proxies_and_remote_http_warns(capsys, monkeypatch):
 @pytest.mark.parametrize("ch", ["‮", "⁦", "​", "‍", "⁠", "﻿",
                                 "­", "\U000e0041"])
 def test_hidden_characters_in_code_are_shown(ch):
+    """Invisible and direction characters in code are shown as markers."""
     marker = f"⟨U+{ord(ch):04X}⟩"
     for text in (f"```sh\nrm x{ch}y\n```", f"```\nrm x{ch}y\n```", f"run `rm x{ch}y` now"):
         for out in (render(text), streamed(text)):
@@ -158,6 +184,7 @@ def test_hidden_characters_in_code_are_shown(ch):
 
 
 def test_hidden_characters_outside_code_are_kept():
+    """Invisible characters outside code, like emoji joiners, are kept."""
     family = "👨‍👩‍👧"                    # emoji joined with zero-width joiners
     assert family in render(f"my {family}")
     assert "⟨" not in render("normal text and `code`\n```\nplain code\n```")
@@ -168,16 +195,19 @@ DIRECTION = [chr(c) for c in (*range(0x202A, 0x202F), *range(0x2066, 0x206A))]
 
 @pytest.mark.parametrize("ch", DIRECTION)
 def test_safe_shows_direction_changes(ch):
+    """safe shows characters that reorder text as markers."""
     out = safe(f"report{ch}exe.txt")
     assert ch not in out and out == f"report⟨U+{ord(ch):04X}⟩exe.txt"
 
 
 def test_safe_keeps_right_to_left_text_and_its_marks():
+    """safe keeps right-to-left text, its marks and emoji joiners."""
     for text in ("שלום עולם", "مرحبا‏بالعالم", "a‎b", "👨‍👩‍👧", "x​y"):
         assert safe(text) == text
 
 
 def test_safe_does_both_jobs_at_once():
+    """safe removes control characters and marks direction changes together."""
     assert safe("\x1b[2Ja‮b\x9b") == "[2Ja⟨U+202E⟩b"
 
 
@@ -185,12 +215,14 @@ def test_safe_does_both_jobs_at_once():
 @pytest.mark.parametrize("template", ["prose {} here", "**bold {}**", "> quote {}",
                                       "- item {}", "# head {}", "`code {}`", "```\ncode {}\n```"])
 def test_model_text_cannot_reorder_the_terminal(ch, template):
+    """Direction characters from the model are shown as markers in every Markdown context."""
     marker = f"⟨U+{ord(ch):04X}⟩"
     for out in (render(template.format(ch)), streamed(template.format(ch))):
         assert ch not in out and out.count(marker) == 1, (template, out)
 
 
 def test_titles_and_names_cannot_reorder_the_terminal(tmp_path, capsys):
+    """Direction characters in titles, messages and file names are shown as markers."""
     from amoeba.attachments import Attachment
     assert "⟨U+202E⟩" in Attachment("text", "a‮txt.exe", "text/plain", text="x").describe()
 
@@ -208,6 +240,7 @@ def test_titles_and_names_cannot_reorder_the_terminal(tmp_path, capsys):
 
 
 def test_unencrypted_warning_is_shown_once_per_url(capsys):
+    """The unencrypted key warning is shown once per URL."""
     for _ in range(3):                       # e.g. the chat, then background compactions
         http_client("http://192.168.1.5:9931", "k").close()
     assert capsys.readouterr().err.count("unencrypted") == 1
@@ -216,6 +249,7 @@ def test_unencrypted_warning_is_shown_once_per_url(capsys):
 
 
 def test_markdown_export_escapes_names_and_keeps_attachments_fenced(tmp_path):
+    """A Markdown export escapes names and keeps attachment text inside its fence."""
     evil = '<img src=x onerror=alert(1)>'
     db = DB(tmp_path / "chat.db")
     chat = db.create_chat(f"title {evil}")
@@ -246,12 +280,20 @@ SGR = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def no_escapes(out: str) -> bool:
-    """Nothing but amoeba's own colours (SGR) may reach the terminal."""
+    """Nothing but amoeba's own colours (SGR) may reach the terminal.
+
+    Args:
+        out: The printed text.
+
+    Returns:
+        True if it has no other escapes or control characters.
+    """
     return not CONTROL.search(SGR.sub("", out))
 
 
 @pytest.mark.parametrize("seq", NASTY)
 def test_attachment_names_are_cleaned_for_the_terminal(seq):
+    """Attachment names are cleaned of control characters when described."""
     from amoeba.attachments import Attachment
     for a in (Attachment("text", f"a{seq}b.txt", "text/plain", text="x"),
               Attachment("image", f"a{seq}b.png", "image/png", data=b"x")):
@@ -260,11 +302,21 @@ def test_attachment_names_are_cleaned_for_the_terminal(seq):
 
 
 def test_attachment_without_a_name():
+    """An attachment without a name is described as (unnamed)."""
     from amoeba.attachments import Attachment
     assert Attachment("text", None, "text/plain", text="x").describe() == "(unnamed) (1 chars)"
 
 
 def _repl(db, chat_id):
+    """Create a Repl for a chat without a terminal or server.
+
+    Args:
+        db: The database.
+        chat_id: The chat.
+
+    Returns:
+        The Repl.
+    """
     from amoeba.repl import Repl
     r = Repl.__new__(Repl)                   # no terminal or server needed
     r.db, r.chat_id, r.pending, r.next_default = db, chat_id, [], ""
@@ -274,6 +326,7 @@ def _repl(db, chat_id):
 
 
 def test_undo_of_an_imported_message_shows_clean_names(tmp_path, capsys):
+    """/undo and /pending show imported attachment names cleaned."""
     db = DB(tmp_path / "chat.db")
     chat = db.create_chat("imported")
     mid = db.add_message(chat, "user", "see attached")
@@ -287,6 +340,7 @@ def test_undo_of_an_imported_message_shows_clean_names(tmp_path, capsys):
 
 
 def test_attaching_a_file_with_escapes_in_its_name(tmp_path, capsys):
+    """/file with escapes in the file name shows the name cleaned."""
     from amoeba.repl import Repl
     path = tmp_path / f"evil{OSC52}.txt"
     path.write_text("hi")

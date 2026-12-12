@@ -140,20 +140,59 @@ SCRUB_VERSION = 3    # upgrading past this version scrubs what was deleted befor
 
 
 def new_uuid() -> str:
+    """Make a new random id.
+
+    Returns:
+        A UUID4 as a string.
+    """
     return str(_uuid.uuid4())
 
 
 def _dump(meta) -> str | None:
+    """Encode a meta dict for storing.
+
+    Args:
+        meta: The metadata, or None.
+
+    Returns:
+        The JSON text, or None if meta is empty or None.
+    """
     return json.dumps(meta) if meta else None
 
 
 def load_meta(row) -> dict:
+    """Decode a row's meta column.
+
+    Args:
+        row: A database row with a meta column.
+
+    Returns:
+        The metadata, or {} if there is none.
+    """
     raw = row["meta"]
     return json.loads(raw) if raw else {}
 
 
 class DB:
+    """amoeba's SQLite database: chats, messages, attachments, memories and input history.
+
+    Every change is saved at once unless it is made inside transaction(). Methods that
+    return rows return sqlite3.Row objects, or None where one row is looked up and missing.
+
+    Attributes:
+        path: The database file.
+        con: The SQLite connection.
+    """
+
     def __init__(self, path: Path):
+        """Open the database, creating it or upgrading its schema if needed.
+
+        The file and its folder are made private to the user. If text deleted before secure
+        delete was turned on may still be in the file, it is scrubbed.
+
+        Args:
+            path: The database file.
+        """
         private_dir(path.parent)
         private_file(path)          # SQLite gives its -wal/-shm files the same permissions
         for extra in (path.with_name(path.name + "-wal"), path.with_name(path.name + "-shm")):
@@ -184,8 +223,10 @@ class DB:
 
     def _scrub(self):
         """Rewrite the file without its free space, which can hold text deleted before secure
-        delete was on. If another amoeba has the file open it can't be done now; it is tried
-        again next time."""
+        delete was on.
+
+        If another amoeba has the file open it can't be done now; it is tried again next time.
+        """
         try:
             self.con.execute("VACUUM")
         except sqlite3.OperationalError:
@@ -195,8 +236,11 @@ class DB:
         self.con.execute("PRAGMA wal_checkpoint(TRUNCATE)")
 
     def _fts_secure_delete(self):
-        """Make the search index really remove the words of deleted messages (by default it
-        only marks them deleted). Needs SQLite 3.44+; older versions go on without it."""
+        """Make the search index really remove the words of deleted messages.
+
+        By default it only marks them deleted. Needs SQLite 3.44+; older versions go on without
+        it.
+        """
         row = self.con.execute(
             "SELECT v FROM messages_fts_config WHERE k = 'secure-delete'").fetchone()
         if row and row[0] == 1:
@@ -209,6 +253,7 @@ class DB:
             pass
 
     def close(self):
+        """Empty the write-ahead log and close the connection."""
         try:
             # Empty the write-ahead log, which can still hold copies of deleted pages. Don't
             # wait for other connections (background compaction, another amoeba) to finish.
@@ -220,7 +265,11 @@ class DB:
 
     @contextlib.contextmanager
     def _write(self):
-        """Around each change: saved at once, or with the rest at the end of transaction()."""
+        """Wrap one change: saved at once, or with the rest at the end of transaction().
+
+        Yields:
+            Nothing; the change is made inside the block.
+        """
         if self._transaction:
             yield
             return
@@ -229,9 +278,14 @@ class DB:
 
     @contextlib.contextmanager
     def transaction(self):
-        """Changes made inside are saved together at the end, or none of them if anything
-        goes wrong on the way (an error, Ctrl+C). Inside another transaction, it becomes
-        part of that one."""
+        """Save the changes made inside together at the end, or none of them if anything goes
+        wrong on the way (an error, Ctrl+C).
+
+        Inside another transaction, it becomes part of that one.
+
+        Yields:
+            Nothing; the changes are made inside the block.
+        """
         if self._transaction:
             yield
             return
@@ -243,6 +297,15 @@ class DB:
             self._transaction = False
 
     def _uuid_free(self, table: str, value: str | None) -> str:
+        """Use the given uuid unless another row in the table already has it.
+
+        Args:
+            table: The table to check.
+            value: The uuid to use, or None.
+
+        Returns:
+            value if it is set and free, otherwise a new uuid.
+        """
         if value and not self.con.execute(
             f"SELECT 1 FROM {table} WHERE uuid = ?", (value,)
         ).fetchone():
@@ -251,6 +314,18 @@ class DB:
 
     def create_chat(self, title="", system_prompt=None, *, uuid=None, created_at=None,
                     updated_at=None) -> int:
+        """Create a chat.
+
+        Args:
+            title: The chat's title.
+            system_prompt: The chat's own system prompt; None to use the config's.
+            uuid: The chat's uuid, kept if no other chat has it; a new one if None.
+            created_at: When it was created, as a Unix timestamp; now if None.
+            updated_at: When it last changed; created_at if None.
+
+        Returns:
+            The new chat's id.
+        """
         now = time.time()
         with self._write():
             cur = self.con.execute(
@@ -262,12 +337,36 @@ class DB:
         return cur.lastrowid
 
     def get_chat(self, chat_id: int):
+        """Look up a chat by id.
+
+        Args:
+            chat_id: The chat's id.
+
+        Returns:
+            The chat's row, or None if there is no such chat.
+        """
         return self.con.execute("SELECT * FROM chats WHERE id = ?", (chat_id,)).fetchone()
 
     def find_chat_by_uuid(self, uuid: str):
+        """Look up a chat by uuid.
+
+        Args:
+            uuid: The chat's uuid.
+
+        Returns:
+            The chat's row, or None if there is no such chat.
+        """
         return self.con.execute("SELECT * FROM chats WHERE uuid = ?", (uuid,)).fetchone()
 
     def list_chats(self, limit: int | None = None):
+        """List chats, most recently changed first.
+
+        Args:
+            limit: The most chats to list; all if None or 0.
+
+        Returns:
+            The chat rows, each with n, its number of messages.
+        """
         sql = ("SELECT c.*, (SELECT COUNT(*) FROM messages m WHERE m.chat_id = c.id) AS n"
                " FROM chats c ORDER BY c.updated_at DESC")
         if limit:
@@ -275,12 +374,27 @@ class DB:
         return self.con.execute(sql).fetchall()
 
     def find_chats_by_title(self, text: str):
+        """Find chats whose title contains some text.
+
+        Args:
+            text: The text to look for; % and _ work as SQL LIKE wildcards.
+
+        Returns:
+            The matching chat rows, most recently changed first.
+        """
         return self.con.execute(
             "SELECT * FROM chats WHERE title LIKE ? ORDER BY updated_at DESC",
             (f"%{text}%",),
         ).fetchall()
 
     def update_chat(self, chat_id: int, **fields):
+        """Change columns of a chat.
+
+        Args:
+            chat_id: The chat's id.
+            **fields: The columns to set, with their new values. Names must be trusted, as
+                they go into the SQL.
+        """
         if not fields:
             return
         cols = ", ".join(f"{k} = ?" for k in fields)
@@ -288,19 +402,53 @@ class DB:
             self.con.execute(f"UPDATE chats SET {cols} WHERE id = ?", (*fields.values(), chat_id))
 
     def touch_chat(self, chat_id: int):
+        """Mark a chat as changed now.
+
+        Args:
+            chat_id: The chat's id.
+        """
         self.update_chat(chat_id, updated_at=time.time())
 
     def delete_chat(self, chat_id: int):
+        """Delete a chat with its messages, attachments, chat-only memories and input history.
+
+        Args:
+            chat_id: The chat's id.
+        """
         with self._write():
             self.con.execute("DELETE FROM chats WHERE id = ?", (chat_id,))
 
     def message_count(self, chat_id: int) -> int:
+        """Count a chat's messages.
+
+        Args:
+            chat_id: The chat's id.
+
+        Returns:
+            The number of messages.
+        """
         return self.con.execute(
             "SELECT COUNT(*) FROM messages WHERE chat_id = ?", (chat_id,)
         ).fetchone()[0]
 
     def add_message(self, chat_id: int, role: str, content: str, *, reasoning=None,
                     model=None, meta=None, created_at=None, uuid=None, touch=True) -> int:
+        """Add a message to a chat.
+
+        Args:
+            chat_id: The chat's id.
+            role: "user", "assistant" or "system".
+            content: The message text.
+            reasoning: The model's reasoning text, or None.
+            model: The model that wrote the reply, or None.
+            meta: Extra metadata to store as JSON, or None.
+            created_at: When it was written, as a Unix timestamp; now if None.
+            uuid: The message's uuid, kept if no other message has it; a new one if None.
+            touch: Whether to mark the chat as changed now.
+
+        Returns:
+            The new message's id.
+        """
         now = time.time()
         with self._write():
             cur = self.con.execute(
@@ -314,16 +462,43 @@ class DB:
         return cur.lastrowid
 
     def messages(self, chat_id: int):
+        """Get a chat's messages, oldest first.
+
+        Args:
+            chat_id: The chat's id.
+
+        Returns:
+            The message rows.
+        """
         return self.con.execute(
             "SELECT * FROM messages WHERE chat_id = ? ORDER BY id", (chat_id,)
         ).fetchall()
 
     def delete_message(self, message_id: int):
+        """Delete a message with its attachments and the input that sent it.
+
+        Args:
+            message_id: The message's id.
+        """
         with self._write():
             self.con.execute("DELETE FROM messages WHERE id = ?", (message_id,))
 
     def add_attachment(self, message_id: int, kind: str, name: str, mime: str, *,
                        data: bytes | None = None, text: str | None = None, meta=None) -> int:
+        """Add an attachment to a message.
+
+        Args:
+            message_id: The message's id.
+            kind: "image" or "text".
+            name: The file name.
+            mime: The MIME type.
+            data: The image bytes, or None if the image is unavailable.
+            text: The text, for text files and PDFs.
+            meta: Extra metadata to store as JSON, or None.
+
+        Returns:
+            The new attachment's id.
+        """
         with self._write():
             cur = self.con.execute(
                 "INSERT INTO attachments (uuid, message_id, kind, name, mime, data, text, meta)"
@@ -333,6 +508,14 @@ class DB:
         return cur.lastrowid
 
     def attachments_for_chat(self, chat_id: int) -> dict[int, list]:
+        """Get all attachments of a chat's messages.
+
+        Args:
+            chat_id: The chat's id.
+
+        Returns:
+            The attachment rows by message id, in the order they were added.
+        """
         rows = self.con.execute(
             "SELECT a.* FROM attachments a JOIN messages m ON m.id = a.message_id"
             " WHERE m.chat_id = ? ORDER BY a.id",
@@ -344,6 +527,15 @@ class DB:
         return out
 
     def memories(self, chat_id: int | None = None, *, all_chats=False):
+        """Get the memories that apply to a chat, or all of them.
+
+        Args:
+            chat_id: The chat; None gives only the memories for all chats.
+            all_chats: Return every memory, including other chats' own.
+
+        Returns:
+            The memory rows, oldest first.
+        """
         if all_chats:
             return self.con.execute("SELECT * FROM memories ORDER BY id").fetchall()
         return self.con.execute(
@@ -352,10 +544,31 @@ class DB:
         ).fetchall()
 
     def get_memory(self, memory_id: int):
+        """Look up a memory by id.
+
+        Args:
+            memory_id: The memory's id.
+
+        Returns:
+            The memory's row, or None if there is no such memory.
+        """
         return self.con.execute("SELECT * FROM memories WHERE id = ?", (memory_id,)).fetchone()
 
     def add_memory(self, content: str, *, chat_id=None, created_at=None, updated_at=None,
                    uuid=None, meta=None) -> int:
+        """Add a memory.
+
+        Args:
+            content: The memory's text.
+            chat_id: The chat it belongs to; None for all chats.
+            created_at: When it was created, as a Unix timestamp; now if None.
+            updated_at: When it last changed; created_at if None.
+            uuid: The memory's uuid, kept if no other memory has it; a new one if None.
+            meta: Extra metadata to store as JSON, or None.
+
+        Returns:
+            The new memory's id.
+        """
         now = time.time()
         with self._write():
             cur = self.con.execute(
@@ -367,6 +580,12 @@ class DB:
         return cur.lastrowid
 
     def update_memory(self, memory_id: int, content: str):
+        """Change a memory's text.
+
+        Args:
+            memory_id: The memory's id.
+            content: The new text.
+        """
         with self._write():
             self.con.execute(
                 "UPDATE memories SET content = ?, updated_at = ? WHERE id = ?",
@@ -374,6 +593,14 @@ class DB:
             )
 
     def delete_memory(self, memory_id: int) -> bool:
+        """Delete a memory, remembering its uuid so an import doesn't bring it back.
+
+        Args:
+            memory_id: The memory's id.
+
+        Returns:
+            True if it was deleted, False if there is no such memory.
+        """
         row = self.get_memory(memory_id)
         if not row:
             return False
@@ -386,16 +613,45 @@ class DB:
         return True
 
     def memory_id_was_deleted(self, uuid: str) -> bool:
+        """Check whether a memory with this uuid was deleted here.
+
+        Args:
+            uuid: The memory's uuid.
+
+        Returns:
+            True if it was deleted.
+        """
         return self.get_state(f"deleted_memory_id:{uuid}") is not None
 
     def find_memory_by_uuid(self, uuid: str):
+        """Look up a memory by uuid.
+
+        Args:
+            uuid: The memory's uuid.
+
+        Returns:
+            The memory's row, or None if there is no such memory.
+        """
         return self.con.execute("SELECT * FROM memories WHERE uuid = ?", (uuid,)).fetchone()
 
     def set_summary(self, chat_id: int, summary: str | None, upto_id: int):
+        """Set or clear a chat's summary.
+
+        Args:
+            chat_id: The chat's id.
+            summary: The summary; None or "" clears it.
+            upto_id: The id of the last message the summary covers.
+        """
         self.update_chat(chat_id, summary=summary or None, summary_upto_id=upto_id if summary else 0,
                          summary_updated_at=time.time() if summary else None)
 
     def add_suggestion(self, chat_id: int | None, content: str):
+        """Queue a memory suggestion for /review.
+
+        Args:
+            chat_id: The chat it came from, or None.
+            content: The suggested memory.
+        """
         with self._write():
             self.con.execute(
                 "INSERT INTO memory_suggestions (chat_id, content, created_at) VALUES (?,?,?)",
@@ -403,20 +659,44 @@ class DB:
             )
 
     def suggestions(self):
+        """Get the queued memory suggestions, oldest first.
+
+        Returns:
+            The suggestion rows, each with the title of the chat it came from.
+        """
         return self.con.execute(
             "SELECT s.*, c.title FROM memory_suggestions s LEFT JOIN chats c ON c.id = s.chat_id"
             " ORDER BY s.id"
         ).fetchall()
 
     def delete_suggestion(self, suggestion_id: int):
+        """Remove a memory suggestion from the queue.
+
+        Args:
+            suggestion_id: The suggestion's id.
+        """
         with self._write():
             self.con.execute("DELETE FROM memory_suggestions WHERE id = ?", (suggestion_id,))
 
     def delete_messages(self, chat_id: int):
+        """Delete all of a chat's messages, keeping the chat.
+
+        Args:
+            chat_id: The chat's id.
+        """
         with self._write():
             self.con.execute("DELETE FROM messages WHERE chat_id = ?", (chat_id,))
 
     def add_input(self, chat_id: int, text: str) -> int:
+        """Store a line typed in a chat, for Up-arrow recall.
+
+        Args:
+            chat_id: The chat's id.
+            text: What was typed.
+
+        Returns:
+            The new input's id.
+        """
         with self._write():
             cur = self.con.execute(
                 "INSERT INTO input_history (chat_id, text, created_at) VALUES (?,?,?)",
@@ -424,17 +704,35 @@ class DB:
         return cur.lastrowid
 
     def link_input(self, input_id: int, message_id: int):
-        """Tie an input to the message it sent, so deleting the message deletes it too."""
+        """Tie an input to the message it sent, so deleting the message deletes it too.
+
+        Args:
+            input_id: The input's id.
+            message_id: The message's id.
+        """
         with self._write():
             self.con.execute("UPDATE input_history SET message_id = ? WHERE id = ?",
                              (message_id, input_id))
 
     def inputs(self, chat_id: int) -> list[str]:
-        """What was typed in a chat, most recent first."""
+        """Get what was typed in a chat, most recent first.
+
+        Args:
+            chat_id: The chat's id.
+
+        Returns:
+            The typed texts.
+        """
         return [r[0] for r in self.con.execute(
             "SELECT text FROM input_history WHERE chat_id = ? ORDER BY id DESC", (chat_id,))]
 
     def trim_inputs(self, chat_id: int, keep: int):
+        """Delete all but a chat's most recent inputs.
+
+        Args:
+            chat_id: The chat's id.
+            keep: How many inputs to keep.
+        """
         with self._write():
             self.con.execute(
                 "DELETE FROM input_history WHERE chat_id = ? AND id NOT IN"
@@ -442,10 +740,23 @@ class DB:
                 (chat_id, chat_id, keep))
 
     def delete_inputs(self):
+        """Delete the input history of every chat."""
         with self._write():
             self.con.execute("DELETE FROM input_history")
 
     def search(self, text: str, limit: int = 20):
+        """Search all messages for words.
+
+        Each word is searched as a quoted phrase, so search syntax in the text has no effect.
+
+        Args:
+            text: The words to look for.
+            limit: The most results to return.
+
+        Returns:
+            The best matches, each with chat_id, title, role, message_id and a snippet with
+            the words in [brackets]; [] if text has no words.
+        """
         query = " ".join('"' + t.replace('"', '""') + '"' for t in text.split())
         if not query:
             return []
@@ -459,10 +770,25 @@ class DB:
         ).fetchall()
 
     def get_state(self, key: str, default=None):
+        """Read a value from the state table.
+
+        Args:
+            key: The key.
+            default: What to return if the key isn't there.
+
+        Returns:
+            The stored text, or default.
+        """
         row = self.con.execute("SELECT value FROM state WHERE key = ?", (key,)).fetchone()
         return row["value"] if row else default
 
     def set_state(self, key: str, value):
+        """Store a value in the state table.
+
+        Args:
+            key: The key.
+            value: The value, stored as text; None stores NULL.
+        """
         with self._write():
             self.con.execute(
                 "INSERT INTO state (key, value) VALUES (?, ?)"
@@ -471,10 +797,19 @@ class DB:
             )
 
     def backup(self, dest: Path):
-        """Copy the database to dest. SQLite can only write a file by name, so the copy is
-        made in amoeba's own private folder first and then written to dest with
-        open_private (never through a link, never half-written): the destination may be a
-        shared folder where its name can be swapped for a link at any moment."""
+        """Copy the database to dest.
+
+        SQLite can only write a file by name, so the copy is made in amoeba's own private
+        folder first and then written to dest with open_private (never through a link, never
+        half-written): the destination may be a shared folder where its name can be swapped
+        for a link at any moment.
+
+        Args:
+            dest: The file to write.
+
+        Raises:
+            UnsafeTarget: dest is a symbolic link.
+        """
         fd, tmp = tempfile.mkstemp(dir=self.path.parent, prefix=".backup-", suffix=".db")
         os.close(fd)
         try:

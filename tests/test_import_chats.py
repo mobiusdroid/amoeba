@@ -20,10 +20,27 @@ ESC = "\x1b"
 
 
 def png_url(data=PNG):
+    """Encode image bytes as a PNG data: URL.
+
+    Args:
+        data: The bytes.
+
+    Returns:
+        The data: URL.
+    """
     return "data:image/png;base64," + base64.b64encode(data).decode()
 
 
 def full_chat(db):
+    """Create a chat using everything the format carries: system prompt, summary, reasoning,
+    metadata, text files, a missing image and an image.
+
+    Args:
+        db: The database.
+
+    Returns:
+        The chat's id.
+    """
     chat = db.create_chat("A chat", system_prompt="Be brief.", created_at=1_700_000_000,
                           updated_at=1_700_000_500)
     db.add_message(chat, "user", "hello", created_at=1_700_000_001, touch=False)
@@ -44,21 +61,49 @@ def full_chat(db):
 
 
 def export(db, path, ids=None):
+    """Export chats to JSONL and read the records back.
+
+    Args:
+        db: The database.
+        path: The file to write.
+        ids: The chats to export; all if None.
+
+    Returns:
+        The parsed records, one per chat.
+    """
     exporters.export_jsonl(db, ids or exporters.chat_ids_or_all(db, None), path)
     return [json.loads(line) for line in path.read_text().splitlines()]
 
 
 def write_lines(path, *records):
+    """Write a JSONL file.
+
+    Args:
+        path: The file.
+        *records: Each line: a dict is written as JSON, a string as it is.
+
+    Returns:
+        The file's path.
+    """
     path.write_text("".join((r if isinstance(r, str) else json.dumps(r)) + "\n" for r in records))
     return path
 
 
 def read(path):
+    """Read the chats in a JSONL file.
+
+    Args:
+        path: The file.
+
+    Returns:
+        The chats and the problems found.
+    """
     chats, problems = importers.read_chats(path)
     return chats, problems
 
 
 def test_export_import_export_is_identical(tmp_path):
+    """Exporting, importing and exporting again gives an identical file."""
     a = DB(tmp_path / "a.db")
     full_chat(a)
     a.create_chat("second", created_at=1_700_001_000)
@@ -75,6 +120,7 @@ def test_export_import_export_is_identical(tmp_path):
 
 
 def test_round_trip_keeps_what_amoeba_uses(tmp_path):
+    """A round trip keeps messages, attachments, ids, the summary and its coverage."""
     a = DB(tmp_path / "a.db")
     full_chat(a)
     export(a, tmp_path / "x.jsonl")
@@ -97,15 +143,41 @@ def test_round_trip_keeps_what_amoeba_uses(tmp_path):
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
+    """Provide a way to run `amoeba import chats` with a private test config and scripted answers.
+
+    Returns:
+        A function running the command (with answers= for the questions), a function opening
+        the test database, and the list the questions asked are recorded in.
+    """
     cfg = tmp_path / "config.toml"
     cfg.write_text(f'data_dir = "{tmp_path / "data"}"\n')
     cfg.chmod(0o600)
     asked = []
 
     def run(*args, answers=()):
+        """Run `amoeba import chats` with these arguments.
+
+        Args:
+            *args: The arguments after "import chats".
+            answers: The answers to give, in order; none left means no terminal.
+
+        Returns:
+            The exit status.
+        """
         queue = list(answers)
 
         def fake_input(q):
+            """Record the question and give the next answer.
+
+            Args:
+                q: The question.
+
+            Returns:
+                The next answer.
+
+            Raises:
+                EOFError: No answers are left.
+            """
             asked.append(q)
             if not queue:
                 raise EOFError
@@ -117,6 +189,7 @@ def env(tmp_path, monkeypatch):
 
 
 def test_importing_twice_skips_and_never_adds_a_summary(env, tmp_path, capsys):
+    """Importing a chat that is already here skips it, and never adds the file's summary."""
     run, open_db, asked = env
     rec = {"id": "c1", "title": "t", "messages": [{"role": "user", "content": "hi"}]}
     f = write_lines(tmp_path / "f.jsonl", rec)
@@ -133,6 +206,7 @@ def test_importing_twice_skips_and_never_adds_a_summary(env, tmp_path, capsys):
 
 @pytest.mark.parametrize("answer", ["n", "", None])
 def test_update_asks_and_no_keeps_the_chat(env, tmp_path, capsys, answer):
+    """--update lists what it would replace and asks; no, Enter and no terminal keep the chat."""
     run, open_db, asked = env
     d = open_db()
     mine = d.create_chat("my own chat")
@@ -150,6 +224,7 @@ def test_update_asks_and_no_keeps_the_chat(env, tmp_path, capsys, answer):
 
 
 def test_update_replaces_after_yes_and_keeps_the_chat_number(env, tmp_path):
+    """--update replaces the chat after a yes, keeping its number and chat-only memories."""
     run, open_db, _ = env
     d = open_db()
     mine = d.create_chat("old")
@@ -166,6 +241,7 @@ def test_update_replaces_after_yes_and_keeps_the_chat_number(env, tmp_path):
 
 
 def test_message_ids_already_used_get_new_ones(tmp_path):
+    """Imported messages whose ids are already used get new ones."""
     d = DB(tmp_path / "d.db")
     c = d.create_chat("x")
     d.add_message(c, "user", "existing", uuid="m-1")
@@ -178,6 +254,7 @@ def test_message_ids_already_used_get_new_ones(tmp_path):
 
 
 def test_plain_openai_chats_import(tmp_path):
+    """Plain OpenAI-format chats import, with a title from the first line and images."""
     f = write_lines(tmp_path / "f.jsonl",
                     {"messages": [{"role": "system", "content": "sys"},
                                   {"role": "user", "content": "What is\nthe answer?"},
@@ -194,6 +271,7 @@ def test_plain_openai_chats_import(tmp_path):
 
 
 def test_plain_chats_get_the_same_id_every_time(tmp_path):
+    """A chat without an id gets the same computed id every time, so it isn't imported twice."""
     rec = {"messages": [{"role": "user", "content": "hi"}]}
     one = read(write_lines(tmp_path / "a.jsonl", rec))[0][0].id
     two = read(write_lines(tmp_path / "b.jsonl", rec))[0][0].id
@@ -206,6 +284,7 @@ def test_plain_chats_get_the_same_id_every_time(tmp_path):
 
 
 def test_roles_amoeba_does_not_have_are_skipped_with_a_note(tmp_path):
+    """Roles and parts amoeba has no place for are skipped and counted."""
     f = write_lines(tmp_path / "f.jsonl", {"messages": [
         {"role": "developer", "content": [{"type": "text", "text": "dev rules"}]},
         {"role": "user", "content": "hi"},
@@ -225,9 +304,15 @@ def test_roles_amoeba_does_not_have_are_skipped_with_a_note(tmp_path):
 
 
 def test_image_links_are_never_downloaded(tmp_path, monkeypatch):
+    """Image links are kept as placeholders and never downloaded."""
     import httpx
 
     def no_network(*a, **k):
+        """Fail the test if anything tries to use the network.
+
+        Raises:
+            AssertionError: Always.
+        """
         raise AssertionError("tried to download")
     monkeypatch.setattr(httpx, "Client", no_network)
     monkeypatch.setattr(httpx, "get", no_network)
@@ -249,6 +334,7 @@ def test_image_links_are_never_downloaded(tmp_path, monkeypatch):
      "image parts that are not images skipped"),
 ])
 def test_bad_embedded_images_are_skipped(tmp_path, url, note):
+    """Embedded images that aren't images or can't be decoded are skipped and counted."""
     f = write_lines(tmp_path / "f.jsonl", {"messages": [{"role": "user", "content": [
         {"type": "text", "text": "see"}, {"type": "image_url", "image_url": {"url": url}}]}]})
     [chat], _ = read(f)
@@ -256,6 +342,7 @@ def test_bad_embedded_images_are_skipped(tmp_path, url, note):
 
 
 def test_image_bytes_decide_the_type(tmp_path):
+    """An image's type comes from its bytes, not the type it claims."""
     jpeg = b"\xff\xd8\xff" + b"\0" * 20
     url = "data:image/png;base64," + base64.b64encode(jpeg).decode()
     f = write_lines(tmp_path / "f.jsonl", {"messages": [{"role": "user", "content": [
@@ -265,6 +352,7 @@ def test_image_bytes_decide_the_type(tmp_path):
 
 
 def test_oversized_attachments_are_skipped(tmp_path, monkeypatch):
+    """Attachments over the size limit are skipped and counted."""
     monkeypatch.setattr(importers, "MAX_FILE_BYTES", 100)
     big = png_url(PNG + b"\0" * 200)
     f = write_lines(tmp_path / "f.jsonl", {"messages": [{"role": "user", "content": [
@@ -279,6 +367,7 @@ def test_oversized_attachments_are_skipped(tmp_path, monkeypatch):
 
 
 def test_attached_text_not_in_amoeba_form_is_kept_whole(tmp_path):
+    """A text attachment not in amoeba's fenced form is kept whole."""
     f = write_lines(tmp_path / "f.jsonl", {
         "messages": [{"role": "user", "content": [{"type": "text", "text": "raw file body"},
                                                   {"type": "text", "text": "question"}]}],
@@ -291,6 +380,7 @@ def test_attached_text_not_in_amoeba_form_is_kept_whole(tmp_path):
 
 
 def test_bad_lines_are_reported_and_the_rest_imported(env, tmp_path, capsys):
+    """Unreadable lines are reported with the reason and the rest is imported."""
     run, open_db, _ = env
     f = write_lines(tmp_path / "f.jsonl", "{not json", "[1, 2]", '"text"',
                     {"no": "messages"}, {"format": "amoeba-chat/2", "messages": []},
@@ -307,11 +397,13 @@ def test_bad_lines_are_reported_and_the_rest_imported(env, tmp_path, capsys):
 
 
 def test_nothing_readable_is_an_error(env, tmp_path):
+    """A file with nothing readable exits with an error."""
     run, _, _ = env
     assert run(write_lines(tmp_path / "f.jsonl", "{bad")) == 1
 
 
 def test_a_json_array_gets_a_clear_message(env, tmp_path, capsys):
+    """A JSON array instead of JSONL gets a clear message."""
     run, _, _ = env
     f = tmp_path / "f.json"
     f.write_text(json.dumps([{"messages": []}], indent=2))
@@ -320,12 +412,14 @@ def test_a_json_array_gets_a_clear_message(env, tmp_path, capsys):
 
 
 def test_missing_file(env, tmp_path, capsys):
+    """A missing file is reported."""
     run, _, _ = env
     assert run(tmp_path / "nope.jsonl") == 1
     assert "cannot read" in capsys.readouterr().err
 
 
 def test_bom_crlf_blank_lines_and_raw_line_separators(tmp_path):
+    """A BOM, CRLF, blank lines and raw line separators in text are all handled."""
     rec = json.dumps({"messages": [{"role": "user", "content": "a b c\x85d"}]},
                      ensure_ascii=False)
     f = tmp_path / "f.jsonl"
@@ -345,6 +439,7 @@ def test_bom_crlf_blank_lines_and_raw_line_separators(tmp_path):
     ("9999-12-31T23:59:59-12:00", None),                    # year 10000 in UTC
 ])
 def test_timestamps(value, expected):
+    """Timestamps are read from ISO text, seconds or milliseconds; anything unshowable is None."""
     assert importers._time(value) == expected
 
 
@@ -386,6 +481,7 @@ def test_a_date_that_cannot_be_shown_breaks_nothing(tmp_path, capsys):
 
 
 def test_summary_that_does_not_fit_the_chat_is_dropped(tmp_path):
+    """A summary whose coverage doesn't fit the chat's messages is dropped and counted."""
     base = {"messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": "b"}]}
     for covers in (0, 3, -1, True, "1", None):
         f = write_lines(tmp_path / "f.jsonl", {**base, "summary": "s",
@@ -396,6 +492,7 @@ def test_summary_that_does_not_fit_the_chat_is_dropped(tmp_path):
 
 
 def test_summary_covering_a_skipped_message_uses_the_one_before(tmp_path):
+    """A summary ending on a skipped message ends on the message before it."""
     f = write_lines(tmp_path / "f.jsonl", {
         "messages": [{"role": "user", "content": "a"}, {"role": "assistant", "content": ""},
                      {"role": "user", "content": "c"}],
@@ -405,6 +502,7 @@ def test_summary_covering_a_skipped_message_uses_the_one_before(tmp_path):
 
 
 def test_long_names_and_titles_are_cut(tmp_path):
+    """Long titles and file names are cut to their limits."""
     f = write_lines(tmp_path / "f.jsonl", {
         "title": "t" * 5000,
         "messages": [{"role": "user", "content": [{"type": "text", "text": "x"},
@@ -419,6 +517,7 @@ ODD = [None, True, 0, -1, 1.5, 1e400, "", "x", [], [None], {}, {"a": 1}, "\x1b[2
 
 
 def test_any_json_anywhere_never_crashes(tmp_path):
+    """Random JSON of any shape is either imported or reported, never a crash."""
     rng = random.Random(1234)
     keys = ["format", "id", "title", "created_at", "updated_at", "summary",
             "summary_covers_messages", "messages", "message_meta"]
@@ -449,6 +548,7 @@ def test_any_json_anywhere_never_crashes(tmp_path):
 
 
 def test_deep_nesting_is_a_problem_not_a_crash(tmp_path):
+    """Deeply nested JSON is reported as a problem, not a crash."""
     f = tmp_path / "f.jsonl"
     f.write_text(json.dumps({"messages": [{"role": "user", "content": "ok"}]}) + "\n"
                  + "{\"messages\": " + "[" * 100_000 + "]" * 100_000 + "}")
@@ -463,6 +563,7 @@ LONE = r'{"id": "c2", "title": "t", "messages": [{"role": "user", "content": "hi
 
 
 def test_lone_surrogates_skip_the_chat_not_crash(tmp_path):
+    """A chat with a lone UTF-16 surrogate anywhere is skipped with a clear reason."""
     f = tmp_path / "f.jsonl"
     good = {"id": "c1", "messages": [{"role": "user", "content": "fine"}]}
     f.write_text(LONE + "\n" + json.dumps(good) + "\n")
@@ -478,6 +579,7 @@ def test_lone_surrogates_skip_the_chat_not_crash(tmp_path):
 
 
 def test_escaped_pairs_are_fine(tmp_path):
+    """Properly escaped surrogate pairs (like emoji) import fine."""
     f = tmp_path / "f.jsonl"
     f.write_text(r'{"messages": [{"role": "user", "content": "😀"}]}')
     chats, problems = read(f)
@@ -485,6 +587,7 @@ def test_escaped_pairs_are_fine(tmp_path):
 
 
 def test_update_with_lone_surrogates_keeps_the_chat(env, tmp_path, capsys):
+    """--update with a broken chat asks nothing and keeps the existing chat."""
     run, open_db, asked = env
     db = open_db()
     cid = db.create_chat("mine", uuid="c2")
@@ -499,9 +602,25 @@ def test_update_with_lone_surrogates_keeps_the_chat(env, tmp_path, capsys):
 
 
 def _failing_attachments(db, monkeypatch, exc):
+    """Make storing the attachment "second.txt" fail.
+
+    Args:
+        db: The database.
+        monkeypatch: The pytest monkeypatch fixture.
+        exc: The exception to raise.
+    """
     real = db.add_attachment
 
     def add_attachment(*a, **kw):
+        """Store an attachment, or raise for "second.txt".
+
+        Args:
+            *a: DB.add_attachment's positional arguments.
+            **kw: Its keyword arguments.
+
+        Returns:
+            The attachment's id.
+        """
         if a[1] == "text" and a[2] == "second.txt":
             raise exc
         return real(*a, **kw)
@@ -509,6 +628,15 @@ def _failing_attachments(db, monkeypatch, exc):
 
 
 def _two_files_chat(cid="c9", title="from file"):
+    """Build a chat record with a summary and a message with two attached text files.
+
+    Args:
+        cid: The chat's id.
+        title: The chat's title.
+
+    Returns:
+        The record.
+    """
     files = [{"kind": "text", "name": n, "mime": "text/plain"} for n in ("first.txt", "second.txt")]
     return {"id": cid, "title": title, "summary": "file summary", "summary_covers_messages": 1,
             "messages": [{"role": "user", "content": "q"},
@@ -520,6 +648,7 @@ def _two_files_chat(cid="c9", title="from file"):
 
 @pytest.mark.parametrize("exc", [RuntimeError("disk"), KeyboardInterrupt()])
 def test_a_failure_halfway_leaves_no_half_chat(tmp_path, monkeypatch, exc):
+    """A failure halfway through a chat stores none of it, and a retry imports it."""
     db = DB(tmp_path / "d.db")
     f = write_lines(tmp_path / "f.jsonl",
                     {"id": "c1", "messages": [{"role": "user", "content": "before"}]},
@@ -538,6 +667,7 @@ def test_a_failure_halfway_leaves_no_half_chat(tmp_path, monkeypatch, exc):
 
 @pytest.mark.parametrize("exc", [RuntimeError("disk"), KeyboardInterrupt()])
 def test_a_failure_halfway_through_update_keeps_the_old_chat(tmp_path, monkeypatch, exc):
+    """A failure halfway through --update leaves the old chat and its search index intact."""
     db = DB(tmp_path / "d.db")
     cid = db.create_chat("mine", system_prompt="my prompt", uuid="c9")
     for i in range(3):
@@ -556,6 +686,7 @@ def test_a_failure_halfway_through_update_keeps_the_old_chat(tmp_path, monkeypat
 
 
 def test_list_match_and_select(env, tmp_path, capsys):
+    """--list, --match and --select pick chats, with titles printed safely."""
     run, open_db, _ = env
     f = write_lines(tmp_path / "f.jsonl",
                     *({"id": f"c{i}", "title": f"chat {i}{ESC}[2J",
@@ -572,6 +703,7 @@ def test_list_match_and_select(env, tmp_path, capsys):
 
 
 def test_notes_are_printed_safely(env, tmp_path, capsys):
+    """Notes about skipped items are printed without control characters."""
     run, _, _ = env
     f = write_lines(tmp_path / "f.jsonl", {"messages": [
         {"role": f"evil{ESC}]52;c;x", "content": "x"}, {"role": "user", "content": "hi"}]})

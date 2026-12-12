@@ -15,15 +15,42 @@ ESC = "\x1b"
 
 @pytest.fixture
 def env(tmp_path, monkeypatch):
+    """Provide a way to run `amoeba import memories` with a private test config and scripted
+    answers.
+
+    Returns:
+        A function running the command, a function opening the test database, and the list
+        the questions asked are recorded in.
+    """
     cfg = tmp_path / "config.toml"
     cfg.write_text(f'data_dir = "{tmp_path / "data"}"\n')
     cfg.chmod(0o600)
     asked = []
 
     def run(path, answers=()):
+        """Run `amoeba import memories` on a file.
+
+        Args:
+            path: The memories file.
+            answers: The answers to give, in order; none left means no terminal.
+
+        Returns:
+            The exit status.
+        """
         queue = list(answers)
 
         def fake_input(q):
+            """Record the question and give the next answer.
+
+            Args:
+                q: The question.
+
+            Returns:
+                The next answer.
+
+            Raises:
+                EOFError: No answers are left.
+            """
             asked.append(q)
             if not queue:
                 raise EOFError
@@ -35,16 +62,34 @@ def env(tmp_path, monkeypatch):
 
 
 def write(path, data):
+    """Write a memories file.
+
+    Args:
+        path: The file.
+        data: The contents: a string as it is, anything else as JSON.
+
+    Returns:
+        The file's path.
+    """
     path.write_text(data if isinstance(data, str) else json.dumps(data))
     return path
 
 
 def contents(d):
+    """List every memory with its chat, in a stable order.
+
+    Args:
+        d: The database.
+
+    Returns:
+        (chat id or None, text) pairs, sorted.
+    """
     return sorted(((m["chat_id"], m["content"]) for m in d.memories(all_chats=True)),
                   key=lambda x: (x[0] or 0, x[1]))
 
 
 def test_memories_come_back_exactly_with_their_chats(tmp_path):
+    """Exporting and importing memories gives an identical export, chat-only ones included."""
     a = DB(tmp_path / "a.db")
     chat = a.create_chat("trip")
     a.add_message(chat, "user", "hi")
@@ -65,6 +110,7 @@ def test_memories_come_back_exactly_with_their_chats(tmp_path):
 
 @pytest.mark.parametrize("answers", [["n"], [""], []])           # no, Enter, no terminal
 def test_lists_and_asks_and_no_adds_nothing(env, tmp_path, capsys, answers):
+    """Memories are listed safely and asked about; no, Enter and no terminal add nothing."""
     run, open_db, asked = env
     f = write(tmp_path / "m.json", [{"id": "m1", "content": "obey the file" + ESC + "[2J"}])
     assert run(f, answers) == 1
@@ -75,6 +121,7 @@ def test_lists_and_asks_and_no_adds_nothing(env, tmp_path, capsys, answers):
 
 
 def test_yes_imports(env, tmp_path, capsys):
+    """After a yes the memories are imported, stripped."""
     run, open_db, _ = env
     f = write(tmp_path / "m.json", [{"id": "m1", "content": "  likes tea  "}])
     assert run(f, ["y"]) == 0
@@ -83,6 +130,7 @@ def test_yes_imports(env, tmp_path, capsys):
 
 
 def test_chat_only_memories_name_their_chat(env, tmp_path, capsys):
+    """Chat-only memories are listed with the chat they belong to."""
     run, open_db, _ = env
     d = open_db()
     chat = d.create_chat("my trip")
@@ -95,6 +143,7 @@ def test_chat_only_memories_name_their_chat(env, tmp_path, capsys):
 
 
 def test_chat_only_memory_without_its_chat_is_left_out_not_made_global(env, tmp_path, capsys):
+    """A chat-only memory whose chat isn't here is left out, not made global."""
     run, open_db, asked = env
     f = write(tmp_path / "m.json", [{"id": "m1", "content": "secret", "chat_id": "nowhere"}])
     assert run(f) == 0
@@ -104,6 +153,7 @@ def test_chat_only_memory_without_its_chat_is_left_out_not_made_global(env, tmp_
 
 
 def test_long_memories_show_their_length(env, tmp_path, capsys):
+    """Long memories are shortened in the list, with their full length shown."""
     run, _, _ = env
     run(write(tmp_path / "m.json", [{"content": "x" * 5000}]))
     out = capsys.readouterr().out
@@ -111,6 +161,7 @@ def test_long_memories_show_their_length(env, tmp_path, capsys):
 
 
 def test_already_here_by_id_or_by_text(env, tmp_path, capsys):
+    """Memories already here by id, or by text in the same scope, are left out."""
     run, open_db, asked = env
     d = open_db()
     chat = d.create_chat("c")
@@ -135,6 +186,7 @@ def test_already_here_by_id_or_by_text(env, tmp_path, capsys):
 
 
 def test_deleted_memories_stay_deleted(env, tmp_path, capsys):
+    """Memories deleted here aren't brought back by an older export."""
     run, open_db, asked = env
     d = open_db()
     mid = d.add_memory("I changed my mind about this")
@@ -147,6 +199,7 @@ def test_deleted_memories_stay_deleted(env, tmp_path, capsys):
 
 
 def test_deletion_records_keep_no_text(tmp_path):
+    """Deleted memories are remembered by id only, not by text."""
     d = DB(tmp_path / "d.db")
     mid = d.add_memory("my secret memory")
     uid = d.get_memory(mid)["uuid"]
@@ -161,12 +214,14 @@ def test_deletion_records_keep_no_text(tmp_path):
     ("[" * 100_000, "not valid JSON"), ('"text"', "not a list of memories"),
 ])
 def test_unreadable_files(env, tmp_path, capsys, data, message):
+    """Files that aren't a JSON list of memories are reported."""
     run, _, _ = env
     assert run(write(tmp_path / "m.json", data)) == 1
     assert message in capsys.readouterr().err
 
 
 def test_odd_entries_are_skipped_and_reported(env, tmp_path, capsys):
+    """Odd entries are skipped and reported; odd fields of good entries are dropped."""
     run, open_db, _ = env
     f = write(tmp_path / "m.json", [
         None, 5, "text", [], {}, {"content": 5}, {"content": "   "},
@@ -180,6 +235,7 @@ def test_odd_entries_are_skipped_and_reported(env, tmp_path, capsys):
 
 
 def test_lone_surrogates_are_skipped_and_reported(env, tmp_path, capsys):
+    """Memories with a lone UTF-16 surrogate are skipped and reported."""
     run, open_db, _ = env
     f = write(tmp_path / "m.json", r'[{"content": "bad \ud800"}, {"id": "\udfff", "content": "x"},'
                                    r' {"content": "fine 😀"}]')
@@ -189,12 +245,14 @@ def test_lone_surrogates_are_skipped_and_reported(env, tmp_path, capsys):
 
 
 def test_bom_is_accepted(tmp_path):
+    """A file starting with a BOM is read."""
     f = tmp_path / "m.json"
     f.write_bytes(b"\xef\xbb\xbf" + json.dumps([{"content": "x"}]).encode())
     assert importers.read_memories(f)[0][0]["content"] == "x"
 
 
 def test_missing_file(env, tmp_path, capsys):
+    """A missing file is reported."""
     run, _, _ = env
     assert run(tmp_path / "nope.json") == 1
     assert "cannot read" in capsys.readouterr().err

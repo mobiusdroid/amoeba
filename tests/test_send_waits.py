@@ -8,6 +8,7 @@ from amoeba.repl import Repl
 
 
 def test_message_waits_for_running_compaction(db, capsys):
+    """A message is stored and sent only after a running compaction finishes."""
     chat_id = db.create_chat("t", None)
     release = threading.Event()
     worker = threading.Thread(target=lambda: release.wait(5), daemon=True)
@@ -21,6 +22,15 @@ def test_message_waits_for_running_compaction(db, capsys):
     add = db.add_message
 
     def add_message(*a, **k):
+        """Record whether the compaction was still running, then store the message.
+
+        Args:
+            *a: DB.add_message's positional arguments.
+            **k: Its keyword arguments.
+
+        Returns:
+            The message's id.
+        """
         seen["compacting_when_saved"] = worker.is_alive()
         return add(*a, **k)
     db.add_message = add_message

@@ -13,6 +13,14 @@ from amoeba import exporters
 
 
 def make_chat(db):
+    """Create a chat with a system prompt, a summary, three images and a text file.
+
+    Args:
+        db: The database.
+
+    Returns:
+        The chat's id.
+    """
     chat_id = db.create_chat("Trip: Ohio / 2026!", system_prompt="Be kind.")
     db.add_message(chat_id, "user", "hello")
     db.add_message(chat_id, "assistant", "hi there", model="gemma")
@@ -28,6 +36,7 @@ def make_chat(db):
 
 
 def test_chat_ids_or_all(db):
+    """Without ids every chat is exported, oldest first; given ids are kept."""
     a = db.create_chat(created_at=2.0)
     b = db.create_chat(created_at=1.0)
     assert exporters.chat_ids_or_all(db, None) == [b, a]
@@ -57,6 +66,7 @@ def test_jsonl_includes_every_image(db, tmp_path):
 
 
 def test_markdown_export(db, tmp_path):
+    """A Markdown export has the title, system prompt, summary, attachments and image files."""
     chat_id = make_chat(db)
     exporters.export_markdown(db, [chat_id], tmp_path / "md")
     stem = f"{chat_id:04d}-trip-ohio-2026"
@@ -70,6 +80,7 @@ def test_markdown_export(db, tmp_path):
 
 
 def test_markdown_missing_attachment(db, tmp_path):
+    """An image without data is noted as unavailable in Markdown."""
     chat_id = db.create_chat("x")
     mid = db.add_message(chat_id, "user", "img")
     db.add_attachment(mid, "image", "gone.png", "image/png")
@@ -78,12 +89,14 @@ def test_markdown_missing_attachment(db, tmp_path):
 
 
 def test_slug():
+    """Titles become short lowercase slugs, with "chat" when nothing is left."""
     assert exporters._slug("Hello, World!") == "hello-world"
     assert exporters._slug("!!!") == "chat"
     assert len(exporters._slug("x" * 200)) == 50
 
 
 def test_export_memories(db, tmp_path):
+    """Memories export with their chat's id, times and metadata."""
     chat_id = db.create_chat()
     db.add_memory("global", created_at=10.0)
     db.add_memory("scoped", chat_id=chat_id, meta={"type": "x"})

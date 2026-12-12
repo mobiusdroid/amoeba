@@ -12,26 +12,75 @@ from amoeba.repl import Repl
 
 
 class Client(FakeClient):
+    """A FakeClient with the server details Repl asks for.
+
+    Attributes:
+        props_error: Always None: the server is reachable.
+    """
+
     def props(self, refresh=False):
+        """Report no server properties.
+
+        Args:
+            refresh: Ignored.
+
+        Returns:
+            {}.
+        """
         return {}
 
     props_error = None
 
     def n_ctx(self):
+        """Report the server's context size.
+
+        Returns:
+            8192.
+        """
         return 8192
 
     def vision(self):
+        """Report vision support as unknown.
+
+        Returns:
+            None.
+        """
         return None
 
     def model_name(self):
+        """Report the model's name.
+
+        Returns:
+            "m".
+        """
         return "m"
 
 
 def repl(cfg, db, *replies, chat_id=None, **draft):
+    """Create a Repl with a fake client.
+
+    Args:
+        cfg: The settings.
+        db: The database.
+        *replies: The replies the client gives.
+        chat_id: The chat to open; None for a new one.
+        **draft: The new chat's title and system_prompt.
+
+    Returns:
+        The Repl.
+    """
     return Repl(cfg, db, Client(*replies), chat_id, **draft)
 
 
 def counts(db):
+    """Count the rows a chat could leave behind.
+
+    Args:
+        db: The database.
+
+    Returns:
+        The row count of chats, messages, memories and input_history.
+    """
     q = lambda t: db.con.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]
     return {t: q(t) for t in ("chats", "messages", "memories", "input_history")}
 
@@ -40,6 +89,7 @@ NOTHING = {"chats": 0, "messages": 0, "memories": 0, "input_history": 0}
 
 
 def test_a_new_chat_is_not_saved_until_the_first_message(cfg, db, capsys):
+    """A new chat, its title, prompt and typed input are saved only with the first message."""
     r = repl(cfg, db, "hi there")
     r.show_chat()
     assert "saved when you send the first message" in capsys.readouterr().out
@@ -63,12 +113,14 @@ def test_a_new_chat_is_not_saved_until_the_first_message(cfg, db, capsys):
 
 
 def test_the_first_message_gets_the_usual_title(cfg, db):
+    """A new chat is titled from the first line of its first message."""
     r = repl(cfg, db, "ok")
     r.send("what is a sarracenia?\nmore text")
     assert db.list_chats(1)[0]["title"] == "what is a sarracenia?"
 
 
 def test_leaving_an_unsaved_chat_leaves_nothing(cfg, db):
+    """Leaving an unsaved chat leaves nothing in the database."""
     old = db.create_chat("older chat")
     db.add_message(old, "user", "x")
     r = repl(cfg, db)
@@ -83,6 +135,7 @@ def test_leaving_an_unsaved_chat_leaves_nothing(cfg, db):
 
 
 def test_new_starts_fresh(cfg, db):
+    """/new on an unsaved chat starts over with no title, prompt or history."""
     r = repl(cfg, db)
     r.cmd_system("one")
     r.history.store_string("typed")
@@ -92,6 +145,7 @@ def test_new_starts_fresh(cfg, db):
 
 
 def test_new_from_a_saved_chat_and_deleting_the_current_one(cfg, db, monkeypatch, capsys):
+    """/new leaves a saved chat alone, and deleting the current chat goes to a new one."""
     saved = db.create_chat("saved")
     db.add_message(saved, "user", "x")
     r = repl(cfg, db, chat_id=saved)
@@ -123,6 +177,7 @@ def test_new_from_a_saved_chat_and_deleting_the_current_one(cfg, db, monkeypatch
 ])
 def test_commands_on_an_unsaved_chat_save_nothing(cfg, db, capsys, tmp_path, monkeypatch,
                                                   command, arg, said):
+    """Commands on an unsaved chat say there is nothing yet and save nothing."""
     monkeypatch.chdir(tmp_path)
     r = repl(cfg, db)
     r.commands[command](arg)
@@ -131,6 +186,7 @@ def test_commands_on_an_unsaved_chat_save_nothing(cfg, db, capsys, tmp_path, mon
 
 
 def test_list_and_info_show_the_unsaved_chat(cfg, db, capsys):
+    """/list and /info show the unsaved chat."""
     db.add_message(db.create_chat("older"), "user", "x")
     r = repl(cfg, db, title="draft")
     r.cmd_list("")
@@ -142,6 +198,7 @@ def test_list_and_info_show_the_unsaved_chat(cfg, db, capsys):
 
 
 def test_chat_only_memory_needs_a_saved_chat(cfg, db, capsys):
+    """A chat-only memory needs a saved chat; all-chat memories still work."""
     r = repl(cfg, db)
     r.cmd_remember("-c only here")
     assert "send a message first" in capsys.readouterr().out and counts(db) == NOTHING
@@ -150,10 +207,19 @@ def test_chat_only_memory_needs_a_saved_chat(cfg, db, capsys):
 
 
 def test_memories_edit_never_makes_a_chat_only_memory_global(cfg, db, capsys):
+    """/memories edit never turns a chat-only memory into a global one."""
     r = repl(cfg, db)
     seen = {}
 
     def editor(initial):
+        """Stand in for the editor: add a chat-only and an all-chat memory.
+
+        Args:
+            initial: The text the editor opens with.
+
+        Returns:
+            The edited text.
+        """
         seen["text"] = initial
         return initial.replace("=== new\n", "=== new chat\nmeant for this chat\n\n=== new\nfor all\n")
     r.editor = editor
@@ -165,6 +231,7 @@ def test_memories_edit_never_makes_a_chat_only_memory_global(cfg, db, capsys):
 
 
 def test_a_failed_reply_still_saves_the_chat_with_its_message(cfg, db, capsys):
+    """When the reply fails, the chat and its message are still saved for /retry."""
     r = repl(cfg, db, RuntimeError("server down"))
     with pytest.raises(RuntimeError):
         r.send("hello")
@@ -173,6 +240,7 @@ def test_a_failed_reply_still_saves_the_chat_with_its_message(cfg, db, capsys):
 
 
 def test_amoeba_starts_on_a_new_chat(tmp_path, monkeypatch):
+    """amoeba and `amoeba new` start on a new chat, with any title and prompt, saving nothing."""
     cfg = tmp_path / "config.toml"
     cfg.write_text(f'data_dir = "{tmp_path / "data"}"\n')
     from amoeba.db import DB
@@ -182,11 +250,23 @@ def test_amoeba_starts_on_a_new_chat(tmp_path, monkeypatch):
     started = []
 
     class Fake:
+        """Stands in for Repl: records how it was started."""
+
         def __init__(self, cfg, db, client, chat_id, title="", system_prompt=None):
+            """Record the chat, title and system prompt it was started with.
+
+            Args:
+                cfg: The settings.
+                db: The database.
+                client: The server connection.
+                chat_id: The chat to open, or None.
+                title: The new chat's title.
+                system_prompt: The new chat's system prompt.
+            """
             started.append((chat_id, title, system_prompt))
 
         def run(self):
-            pass
+            """Do nothing instead of running the chat."""
     monkeypatch.setattr("amoeba.repl.Repl", Fake)
     monkeypatch.setattr("sys.stdin.isatty", lambda: True)
     monkeypatch.setattr("sys.stdout.isatty", lambda: True)

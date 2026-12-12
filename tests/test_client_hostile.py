@@ -14,6 +14,14 @@ from amoeba.repl import Repl
 
 
 def client_for(handler) -> Client:
+    """Create a Client whose requests are answered by a handler instead of a server.
+
+    Args:
+        handler: Takes an httpx.Request and returns the httpx.Response.
+
+    Returns:
+        The client.
+    """
     c = Client(Config())
     c.http.close()
     c.http = httpx.Client(transport=httpx.MockTransport(handler), base_url="http://test")
@@ -21,11 +29,27 @@ def client_for(handler) -> Client:
 
 
 def props_client(body: str) -> Client:
+    """Create a Client whose server answers every request with this JSON body.
+
+    Args:
+        body: The response body.
+
+    Returns:
+        The client.
+    """
     return client_for(lambda req: httpx.Response(
         200, text=body, headers={"content-type": "application/json"}))
 
 
 def stream_client(*events: str) -> Client:
+    """Create a Client whose server streams these events, then [DONE].
+
+    Args:
+        *events: The data of each server-sent event.
+
+    Returns:
+        The client.
+    """
     body = "".join(f"data: {e}\n\n" for e in events) + "data: [DONE]\n\n"
     return client_for(lambda req: httpx.Response(
         200, text=body, headers={"content-type": "text/event-stream"}))
@@ -49,6 +73,7 @@ BAD_PROPS = [
 
 @pytest.mark.parametrize("body", BAD_PROPS)
 def test_bad_props_never_raise(body):
+    """Malformed /props never raise: context size, vision and model name fall back."""
     c = props_client(body)
     assert c.n_ctx() == 0
     assert c.vision() in (None, False)
@@ -56,12 +81,14 @@ def test_bad_props_never_raise(body):
 
 
 def test_non_object_props_is_reported():
+    """/props that isn't a JSON object is reported as an unexpected response."""
     c = props_client("[1, 2]")
     c.props()
     assert c.props_error and "unexpected response" in c.props_error
 
 
 def test_good_props_still_read():
+    """Well-formed /props are still read correctly."""
     c = props_client(json.dumps({"default_generation_settings": {"n_ctx": 8192},
                                  "modalities": {"vision": True},
                                  "model_alias": "/models/qwen.gguf"}))
@@ -72,6 +99,7 @@ def test_good_props_still_read():
 
 @pytest.mark.parametrize("body", BAD_PROPS)
 def test_banner_survives_bad_props(body, capsys):
+    """The start screen prints even when /props are malformed."""
     r = Repl.__new__(Repl)
     r.cfg, r.client = Config(), props_client(body)
     r.show_chat = lambda last=2: None
@@ -80,6 +108,7 @@ def test_banner_survives_bad_props(body, capsys):
 
 
 def test_stream_skips_malformed_chunks():
+    """Malformed stream events are skipped and only well-formed values are kept."""
     c = stream_client(
         "[1, 2]",
         '"just a string"',
@@ -97,6 +126,7 @@ def test_stream_skips_malformed_chunks():
 
 
 def test_stream_progress_keeps_numbers():
+    """Progress events keep only their numeric fields."""
     c = stream_client('{"prompt_progress": {"processed": 10, "total": 20, "cache": "x"}}')
     assert list(c.stream_chat([]))[0] == ("progress", {"processed": 10, "total": 20})
 
@@ -108,6 +138,7 @@ def test_stream_progress_keeps_numbers():
     ('"boom"', "boom"),
 ])
 def test_stream_errors_become_server_errors(err, expected):
+    """An error event in the stream raises ServerError with a readable message."""
     c = stream_client(f'{{"error": {err}}}')
     with pytest.raises(ServerError) as e:
         list(c.stream_chat([]))
@@ -120,6 +151,7 @@ def test_stream_errors_become_server_errors(err, expected):
     ('"x" ', "x"),
 ])
 def test_http_error_bodies(body, expected):
+    """An HTTP error's body becomes a readable ServerError message."""
     c = client_for(lambda req: httpx.Response(
         500, text=body, headers={"content-type": "application/json"}))
     with pytest.raises(ServerError, match="HTTP 500: " + expected.replace("[", r"\[")):

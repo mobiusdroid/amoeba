@@ -14,12 +14,30 @@ from amoeba.attachments import render_text
 
 
 def export(db, tmp_path, *ids):
+    """Export chats to JSONL and read the records back.
+
+    Args:
+        db: The database.
+        tmp_path: The folder to write the file in.
+        *ids: The chats to export; all if none.
+
+    Returns:
+        The parsed records, one per chat.
+    """
     out = tmp_path / "out.jsonl"
     exporters.export_jsonl(db, list(ids) or exporters.chat_ids_or_all(db, None), out)
     return [json.loads(line) for line in out.read_text().split("\n") if line]
 
 
 def full_chat(db):
+    """Create a chat with a system prompt, a summary, reply metadata and four attachments.
+
+    Args:
+        db: The database.
+
+    Returns:
+        The chat's id.
+    """
     chat = db.create_chat("A chat", system_prompt="Be brief.")
     db.add_message(chat, "user", "hello", created_at=1_700_000_000)
     db.add_message(chat, "assistant", "hi", model="gemma-3", reasoning="greet back",
@@ -37,6 +55,7 @@ def full_chat(db):
 
 
 def test_top_level_fields(db, tmp_path):
+    """A record has the format, id, title, times with offsets, and the summary."""
     chat = full_chat(db)
     [rec] = export(db, tmp_path, chat)
     assert rec["format"] == "amoeba-chat/1"
@@ -47,6 +66,7 @@ def test_top_level_fields(db, tmp_path):
 
 
 def test_messages_are_plain_openai_format(db, tmp_path):
+    """Messages hold only OpenAI chat format fields."""
     [rec] = export(db, tmp_path, full_chat(db))
     for m in rec["messages"]:
         assert set(m) == {"role", "content"}
@@ -65,6 +85,7 @@ def test_messages_are_plain_openai_format(db, tmp_path):
 
 
 def test_meta_lines_up_with_messages(db, tmp_path):
+    """message_meta has one entry per message, in the same order."""
     chat = full_chat(db)
     [rec] = export(db, tmp_path, chat)
     meta = rec["message_meta"]
@@ -76,6 +97,7 @@ def test_meta_lines_up_with_messages(db, tmp_path):
 
 
 def test_reply_meta_keeps_model_reasoning_and_generation_info_only(db, tmp_path):
+    """A reply's meta keeps model, reasoning and generation info, and nothing internal."""
     [rec] = export(db, tmp_path, full_chat(db))
     reply = rec["message_meta"][2]
     assert reply["model"] == "gemma-3" and reply["reasoning"] == "greet back"
@@ -86,6 +108,7 @@ def test_reply_meta_keeps_model_reasoning_and_generation_info_only(db, tmp_path)
 
 
 def test_attachments_are_parts_and_meta_says_which(db, tmp_path):
+    """Attachments are message parts, and meta says which part is which file."""
     [rec] = export(db, tmp_path, full_chat(db))
     parts = rec["messages"][3]["content"]
     about = rec["message_meta"][3]["attachments"]
@@ -108,6 +131,7 @@ def test_attachments_are_parts_and_meta_says_which(db, tmp_path):
 
 
 def test_message_without_text_still_has_its_text_part(db, tmp_path):
+    """A message without text still has its text part, so part numbers stay right."""
     chat = db.create_chat("t")
     mid = db.add_message(chat, "user", "")
     db.add_attachment(mid, "image", "p.png", "image/png", data=PNG)
@@ -118,6 +142,7 @@ def test_message_without_text_still_has_its_text_part(db, tmp_path):
 
 
 def test_chat_without_system_prompt_or_messages(db, tmp_path):
+    """An empty chat exports with empty lists and no summary."""
     chat = db.create_chat("empty")
     [rec] = export(db, tmp_path, chat)
     assert rec["messages"] == [] and rec["message_meta"] == []
@@ -125,6 +150,7 @@ def test_chat_without_system_prompt_or_messages(db, tmp_path):
 
 
 def test_every_chat_is_exactly_one_line_for_any_reader(db, tmp_path):
+    """Each chat is exactly one line, even for readers that split on Unicode line breaks."""
     chat = db.create_chat("title with breaks\x85")
     text = "multi\nline\r\nand     \x85 \x0b \x0c \x1c \x1d \x1e ünïcödé 日本 👨‍👩‍👧"
     db.add_message(chat, "user", text)
@@ -139,6 +165,7 @@ def test_every_chat_is_exactly_one_line_for_any_reader(db, tmp_path):
 
 
 def test_sending_to_the_model_is_unchanged(db):
+    """The export's format doesn't change what is sent to the model."""
     # The export builds its own messages; what is sent (and the prompt cache) is untouched.
     from amoeba.context import message_payload
     chat = db.create_chat("t")
@@ -151,6 +178,7 @@ def test_sending_to_the_model_is_unchanged(db):
 
 
 def test_export_chats_defaults_to_jsonl(tmp_path, monkeypatch):
+    """`amoeba export chats` writes JSONL by default."""
     from amoeba import cli
     from amoeba.db import DB
     monkeypatch.chdir(tmp_path)
