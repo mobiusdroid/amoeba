@@ -386,7 +386,8 @@ afterwards. To release, for example, 0.2.0:
 
 Pushing the tag runs `.github/workflows/release.yml`. It checks that the tag matches the
 version in `pyproject.toml`, runs the tests, builds the wheel and sdist, and creates the
-GitHub release with the changelog section as its notes. If it fails, delete the tag
+GitHub release with the changelog section as its notes. Don't make the release on
+GitHub's website: the workflow can't create a release that already exists. If it fails, delete the tag
 (`git push origin :refs/tags/v0.2.0` and `git tag -d v0.2.0`) and any half-made release,
 fix the problem and tag again.
 
