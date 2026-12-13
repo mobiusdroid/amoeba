@@ -324,10 +324,6 @@ for line in open("amoeba-chats.jsonl"):
 | Config | `~/.config/amoeba/config.toml` |
 | Database (chats, attachments, memories, and input history: Up-arrow recall of the last 1000 things you typed in each chat, deleted with the chat; `input_history = false` in the config turns it off and deletes it) | `~/.local/share/amoeba/chat.db` |
 
-Older versions kept the input history of all chats in a separate file,
-`~/.local/share/amoeba/input_history`. It is no longer used and amoeba leaves it alone; it
-reminds you at startup until you delete it.
-
 ## Troubleshooting
 
 - **The first reply in a long imported chat is slow.** Everything that's sent (summary +
