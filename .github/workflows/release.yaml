@@ -7,7 +7,7 @@ on:
 permissions:
   contents: read
 
-# Same pinned, checksum-verified uv as ci.yml; when upgrading uv, update both workflows.
+# Same pinned, checksum-verified uv as ci.yaml; when upgrading uv, update both workflows.
 env:
   UV_VERSION: "0.13.1"
   UV_SHA256: "eadd9d27c134ab5ac1ffd4473b97a741407f3ea238288f03121fc4deddf90220"

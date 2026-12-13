@@ -77,5 +77,5 @@ def test_markdown_export_in_a_chat_goes_into_its_own_folder(tmp_path, monkeypatc
 def test_source_files_are_not_ignored():
     """The project's own files aren't ignored by mistake."""
     for name in ("README.md", "pyproject.toml", "uv.lock", "src/amoeba/repl.py",
-                 "tests/test_db.py", ".github/workflows/ci.yml"):
+                 "tests/test_db.py", ".github/workflows/ci.yaml"):
         assert not ignored(name), name

@@ -1,6 +1,6 @@
 # amoeba
 
-[![ci](https://github.com/mobiusdroid/amoeba/actions/workflows/ci.yml/badge.svg)](https://github.com/mobiusdroid/amoeba/actions/workflows/ci.yml)
+[![ci](https://github.com/mobiusdroid/amoeba/actions/workflows/ci.yaml/badge.svg)](https://github.com/mobiusdroid/amoeba/actions/workflows/ci.yaml)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
 [![MIT license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
 
@@ -384,7 +384,7 @@ afterwards. To release, for example, 0.2.0:
    git push origin main v0.2.0
    ```
 
-Pushing the tag runs `.github/workflows/release.yml`. It checks that the tag matches the
+Pushing the tag runs `.github/workflows/release.yaml`. It checks that the tag matches the
 version in `pyproject.toml`, runs the tests, builds the wheel and sdist, and creates the
 GitHub release with the changelog section as its notes. Don't make the release on
 GitHub's website: the workflow can't create a release that already exists. If it fails, delete the tag
