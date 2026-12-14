@@ -1,4 +1,4 @@
-# amoeba
+# amoeba-chat
 
 [![ci](https://github.com/mobiusdroid/amoeba-chat/actions/workflows/ci.yaml/badge.svg)](https://github.com/mobiusdroid/amoeba-chat/actions/workflows/ci.yaml)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
@@ -8,7 +8,7 @@ A minimal, fast terminal chat client for [llama.cpp](https://github.com/ggml-org
 `llama-server`. Chats, memories, pasted text, files, PDFs and images, with import and
 export in an open format built on OpenAI's chat format.
 
-<img src="https://raw.githubusercontent.com/mobiusdroid/amoeba-chat/main/docs/screenshots/chat.png" alt="amoeba showing a chat: a question about bubble sort and the model's reply with a syntax-highlighted Python code block" width="900">
+<img src="https://raw.githubusercontent.com/mobiusdroid/amoeba-chat/main/docs/screenshots/chat.png" alt="amoeba-chat showing a chat: a question about bubble sort and the model's reply with a syntax-highlighted Python code block" width="900">
 
 ## Why it's fast
 
