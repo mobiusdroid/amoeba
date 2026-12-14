@@ -30,6 +30,8 @@ export in an open format built on OpenAI's chat format.
 
 ## Requirements
 
+Note, at this time amoeba-chat has only been tested on Ubuntu 26.04.
+
 - Python 3.11+ and [uv](https://docs.astral.sh/uv/)
 - A running `llama-server`. For images, start it with a vision model and its `--mmproj` file.
 - Optional: `wl-clipboard` (Wayland) or `xclip` (X11) to paste images from the clipboard
@@ -54,7 +56,7 @@ The `-c <(uv export …)` part installs exactly the dependency versions in `uv.l
 ones CI checks for known vulnerabilities. A plain `uv tool install` (or installing the
 wheel attached to a release) would pick the newest versions instead.
 
-amoeba is also on PyPI as `amoeba-chat`: `uv tool install amoeba-chat` (or
+amoeba-chat is also on PyPI as `amoeba-chat`: `uv tool install amoeba-chat` (or
 `pipx install amoeba-chat`) gives you the same `amoeba` command. That's quicker, but it
 gets the newest dependency versions in the same way.
 
@@ -70,16 +72,6 @@ git checkout vX.Y.Z       # the release you want
 
 To remove it: `uv tool uninstall amoeba-chat`. Your chats and config stay in
 `~/.local/share/amoeba` and `~/.config/amoeba`.
-
-If you're working on amoeba itself, add `--editable` to the `uv tool install` command so
-changes to the source take effect without reinstalling.
-
-Or run it from the project directory without installing:
-
-```bash
-uv sync --locked
-uv run amoeba
-```
 
 ## Configuration
 
@@ -355,49 +347,8 @@ for line in open("amoeba-chats.jsonl"):
 
 ## Development
 
-```bash
-uv run pytest            # the whole test suite
-uv run pytest -k cache   # just the tests whose names match
-```
-
-The tests use a throwaway database and a fake server (`tests/conftest.py`), so they never
-touch your chats or need llama-server running. The most important ones are in
-`tests/test_context.py`: they check that each new turn leaves the earlier prompt
-byte-for-byte identical, which is what lets llama-server reuse its cache.
-
-[docs/ARCHITECTURE.md](https://github.com/mobiusdroid/amoeba-chat/blob/main/docs/ARCHITECTURE.md) maps the code: what each module does, how a
-message travels to the server and back, and where to look when something breaks.
-
-### Releasing
-
-Each change gets a line under `## [Unreleased]` in [CHANGELOG.md](https://github.com/mobiusdroid/amoeba-chat/blob/main/CHANGELOG.md) as it
-lands. Say so when a change migrates the database, since an older amoeba can't open it
-afterwards. To release, for example, 0.2.0:
-
-1. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [0.2.0] - YYYY-MM-DD`, add a new
-   empty `## [Unreleased]` above it, and update the compare links at the bottom.
-2. Set `version = "0.2.0"` in `pyproject.toml`, then run `uv lock`.
-3. Git add, git commit, then tag and push:
-
-   ```bash
-   git tag -a v0.2.0 -m "amoeba 0.2.0"
-   git push origin main v0.2.0
-   ```
-
-Pushing the tag runs `.github/workflows/release.yaml`. It checks that the tag matches the
-version in `pyproject.toml`, runs the tests, builds the wheel and sdist, uploads them to
-PyPI, and creates the GitHub release with the changelog section as its notes. Don't make
-the release on GitHub's website: the workflow can't create a release that already exists.
-
-If the `build` job fails, nothing was published: delete the tag
-(`git push origin :refs/tags/v0.2.0` and `git tag -d v0.2.0`), fix the problem and tag
-again. If the `publish` job fails after the PyPI upload, don't retag: PyPI never accepts
-the same version twice. Rerun the failed job on GitHub instead (it skips files PyPI
-already has), or, if the release itself is broken, release the fix as the next version.
-
-The upload uses PyPI trusted publishing, so no API token is stored anywhere. It's set up
-on PyPI under the `amoeba-chat` project's Publishing settings: owner `mobiusdroid`,
-repository `amoeba-chat`, workflow `release.yaml`, environment `pypi`.
+Setting up, running the tests and making a release are covered in
+[docs/DEVELOPMENT.md](https://github.com/mobiusdroid/amoeba-chat/blob/main/docs/DEVELOPMENT.md).
 
 ## AI Disclosure
 
