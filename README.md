@@ -377,7 +377,7 @@ afterwards. To release, for example, 0.2.0:
 1. In `CHANGELOG.md`, rename `## [Unreleased]` to `## [0.2.0] - YYYY-MM-DD`, add a new
    empty `## [Unreleased]` above it, and update the compare links at the bottom.
 2. Set `version = "0.2.0"` in `pyproject.toml`, then run `uv lock`.
-3. Commit, then tag and push:
+3. Git add, git commit, then tag and push:
 
    ```bash
    git tag -a v0.2.0 -m "amoeba 0.2.0"
