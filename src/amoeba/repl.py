@@ -712,7 +712,7 @@ class Repl:
     def banner(self):
         """Print the start screen: logo, server details and the current chat."""
         for i, line in enumerate(AMOEBA_ART):
-            print(green(line) + ("   " + bold("amoeba") if i == len(AMOEBA_ART) // 2 else ""))
+            print(green(line) + ("   " + bold("amoeba-chat") if i == len(AMOEBA_ART) // 2 else ""))
         print()
         self.client.props()
         if self.client.props_error:
