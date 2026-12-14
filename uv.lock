@@ -3,8 +3,8 @@ revision = 5
 requires-python = ">=3.11"
 
 [[package]]
-name = "amoeba"
-version = "0.1.0"
+name = "amoeba-chat"
+version = "0.1.1"
 source = { editable = "." }
 dependencies = [
     { name = "httpx" },

@@ -1,6 +1,6 @@
 [project]
-name = "amoeba"
-version = "0.1.0"
+name = "amoeba-chat"
+version = "0.1.1"
 description = "A minimal, fast terminal chat client for llama-server"
 readme = "README.md"
 license = "MIT"
@@ -12,6 +12,11 @@ dependencies = [
     "pypdf>=4.0",
     "rich>=15.0.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/mobiusdroid/amoeba-chat"
+Changelog = "https://github.com/mobiusdroid/amoeba-chat/blob/main/CHANGELOG.md"
+Issues = "https://github.com/mobiusdroid/amoeba-chat/issues"
 
 [project.scripts]
 amoeba = "amoeba.cli:main"

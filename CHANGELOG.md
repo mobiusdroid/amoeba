@@ -7,6 +7,20 @@ because an older amoeba can't open the database afterwards.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-13
+
+### Added
+
+- Releases are published to PyPI as `amoeba-chat` (`uv tool install amoeba-chat`); the
+  command is still `amoeba`.
+
+### Changed
+
+- The package is now named `amoeba-chat`, and the repository moved to
+  `github.com/mobiusdroid/amoeba-chat`. If you installed 0.1.0, run
+  `uv tool uninstall amoeba` before installing this release. Your chats and config are
+  kept.
+
 ## [0.1.0] - 2026-12-11
 
 First release.
@@ -28,5 +42,6 @@ First release.
 - `amoeba import chats` for amoeba JSONL and OpenAI-format chats, and
   `amoeba import memories`.
 
-[Unreleased]: https://github.com/mobiusdroid/amoeba/compare/v0.1.0...HEAD
-[0.1.0]: https://github.com/mobiusdroid/amoeba/releases/tag/v0.1.0
+[Unreleased]: https://github.com/mobiusdroid/amoeba-chat/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/mobiusdroid/amoeba-chat/compare/v0.1.0...v0.1.1
+[0.1.0]: https://github.com/mobiusdroid/amoeba-chat/releases/tag/v0.1.0

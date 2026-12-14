@@ -1,14 +1,14 @@
 # amoeba
 
-[![ci](https://github.com/mobiusdroid/amoeba/actions/workflows/ci.yaml/badge.svg)](https://github.com/mobiusdroid/amoeba/actions/workflows/ci.yaml)
+[![ci](https://github.com/mobiusdroid/amoeba-chat/actions/workflows/ci.yaml/badge.svg)](https://github.com/mobiusdroid/amoeba-chat/actions/workflows/ci.yaml)
 ![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue)
-[![MIT license](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+[![MIT license](https://img.shields.io/badge/license-MIT-green)](https://github.com/mobiusdroid/amoeba-chat/blob/main/LICENSE)
 
 A minimal, fast terminal chat client for [llama.cpp](https://github.com/ggml-org/llama.cpp)'s
 `llama-server`. Chats, memories, pasted text, files, PDFs and images, with import and
 export in an open format built on OpenAI's chat format.
 
-<img src="docs/screenshots/chat.png" alt="amoeba showing a chat: a question about bubble sort and the model's reply with a syntax-highlighted Python code block" width="900">
+<img src="https://raw.githubusercontent.com/mobiusdroid/amoeba-chat/main/docs/screenshots/chat.png" alt="amoeba showing a chat: a question about bubble sort and the model's reply with a syntax-highlighted Python code block" width="900">
 
 ## Why it's fast
 
@@ -37,13 +37,13 @@ export in an open format built on OpenAI's chat format.
 ## Installation
 
 Install a release as a command available everywhere (recommended). Find the latest
-version on the [Releases page](https://github.com/mobiusdroid/amoeba/releases) and use its
+version on the [Releases page](https://github.com/mobiusdroid/amoeba-chat/releases) and use its
 tag in place of `vX.Y.Z`:
 
 ```bash
 uv python install 3.11    # only if you don't have Python 3.11 or newer yet
-git clone https://github.com/mobiusdroid/amoeba.git
-cd amoeba
+git clone https://github.com/mobiusdroid/amoeba-chat.git
+cd amoeba-chat
 git checkout vX.Y.Z       # the release's tag, e.g. v0.1.0
 uv tool install . --force \
   -c <(uv export --frozen --no-dev --no-emit-project --no-hashes --quiet)
@@ -54,17 +54,21 @@ The `-c <(uv export …)` part installs exactly the dependency versions in `uv.l
 ones CI checks for known vulnerabilities. A plain `uv tool install` (or installing the
 wheel attached to a release) would pick the newest versions instead.
 
+amoeba is also on PyPI as `amoeba-chat`: `uv tool install amoeba-chat` (or
+`pipx install amoeba-chat`) gives you the same `amoeba` command. That's quicker, but it
+gets the newest dependency versions in the same way.
+
 To update to a newer release, check the
-[Releases page](https://github.com/mobiusdroid/amoeba/releases) for its notes (a release
+[Releases page](https://github.com/mobiusdroid/amoeba-chat/releases) for its notes (a release
 that migrates the database can't be undone by going back to an older one). Then run this
-in the `amoeba` folder, and run the `uv tool install` command above again:
+in the `amoeba-chat` folder, and run the `uv tool install` command above again:
 
 ```bash
 git fetch --tags
 git checkout vX.Y.Z       # the release you want
 ```
 
-To remove it: `uv tool uninstall amoeba`. Your chats and config stay in
+To remove it: `uv tool uninstall amoeba-chat`. Your chats and config stay in
 `~/.local/share/amoeba` and `~/.config/amoeba`.
 
 If you're working on amoeba itself, add `--editable` to the `uv tool install` command so
@@ -361,12 +365,12 @@ touch your chats or need llama-server running. The most important ones are in
 `tests/test_context.py`: they check that each new turn leaves the earlier prompt
 byte-for-byte identical, which is what lets llama-server reuse its cache.
 
-[docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) maps the code: what each module does, how a
+[docs/ARCHITECTURE.md](https://github.com/mobiusdroid/amoeba-chat/blob/main/docs/ARCHITECTURE.md) maps the code: what each module does, how a
 message travels to the server and back, and where to look when something breaks.
 
 ### Releasing
 
-Each change gets a line under `## [Unreleased]` in [CHANGELOG.md](CHANGELOG.md) as it
+Each change gets a line under `## [Unreleased]` in [CHANGELOG.md](https://github.com/mobiusdroid/amoeba-chat/blob/main/CHANGELOG.md) as it
 lands. Say so when a change migrates the database, since an older amoeba can't open it
 afterwards. To release, for example, 0.2.0:
 
@@ -381,11 +385,19 @@ afterwards. To release, for example, 0.2.0:
    ```
 
 Pushing the tag runs `.github/workflows/release.yaml`. It checks that the tag matches the
-version in `pyproject.toml`, runs the tests, builds the wheel and sdist, and creates the
-GitHub release with the changelog section as its notes. Don't make the release on
-GitHub's website: the workflow can't create a release that already exists. If it fails, delete the tag
-(`git push origin :refs/tags/v0.2.0` and `git tag -d v0.2.0`) and any half-made release,
-fix the problem and tag again.
+version in `pyproject.toml`, runs the tests, builds the wheel and sdist, uploads them to
+PyPI, and creates the GitHub release with the changelog section as its notes. Don't make
+the release on GitHub's website: the workflow can't create a release that already exists.
+
+If the `build` job fails, nothing was published: delete the tag
+(`git push origin :refs/tags/v0.2.0` and `git tag -d v0.2.0`), fix the problem and tag
+again. If the `publish` job fails after the PyPI upload, don't retag: PyPI never accepts
+the same version twice. Rerun the failed job on GitHub instead (it skips files PyPI
+already has), or, if the release itself is broken, release the fix as the next version.
+
+The upload uses PyPI trusted publishing, so no API token is stored anywhere. It's set up
+on PyPI under the `amoeba-chat` project's Publishing settings: owner `mobiusdroid`,
+repository `amoeba-chat`, workflow `release.yaml`, environment `pypi`.
 
 ## AI Disclosure
 
