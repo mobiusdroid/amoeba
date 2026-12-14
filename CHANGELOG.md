@@ -7,6 +7,8 @@ because an older amoeba can't open the database afterwards.
 
 ## [Unreleased]
 
+- Changed `amoeba` to `amoeba-chat` in the intro banner
+
 ## [0.1.1] - 2026-12-13
 
 ### Added
