@@ -28,6 +28,7 @@ from amoeba.markdown import Renderer, render
 from amoeba.wrap import WordWrapProcessor, Wrapper, safe, when as _when, wrap
 from amoeba.attachments import AttachError, Attachment
 from amoeba.client import Client, ServerError
+from amoeba.clipboard import ClipboardError, copy_text
 from amoeba.config import Config
 from amoeba.context import Estimator, build, merge_same_role, system_text
 from amoeba.db import DB
@@ -92,6 +93,9 @@ Messages
   /retry                     regenerate the last reply
   /undo                      undo the last exchange; your text and
                              attachments go back to the prompt
+  /copy                      copy the last reply to the clipboard as Markdown,
+                             without the margin and line wrapping. Needs
+                             wl-copy (Wayland) or xclip (X11)
 
 Attachments (sent with your next message)
   /file <path>...            text, code or PDF files
@@ -506,7 +510,7 @@ class Repl:
             "open": self.cmd_open, "rename": self.cmd_rename, "title": self.cmd_title,
             "delete": self.cmd_delete, "search": self.cmd_search, "history": self.cmd_history,
             "system": self.cmd_system, "edit": self.cmd_edit, "retry": self.cmd_retry,
-            "undo": self.cmd_undo, "file": self.cmd_file, "image": self.cmd_image,
+            "undo": self.cmd_undo, "copy": self.cmd_copy, "file": self.cmd_file, "image": self.cmd_image,
             "pending": self.cmd_pending, "drop": self.cmd_drop,
             "remember": self.cmd_remember, "memories": self.cmd_memories,
             "forget": self.cmd_forget, "distill": self.cmd_distill,
@@ -599,7 +603,7 @@ class Repl:
     # Commands that only read and can run while a compaction works in the background.
     SAFE_DURING_BACKGROUND = {"help", "h", "?", "list", "ls", "search", "history", "memories",
                               "pending", "drop", "file", "image", "info", "review", "remember",
-                              "forget"}
+                              "forget", "copy"}
 
     def dispatch(self, line: str):
         """Run a /command.
@@ -1261,6 +1265,30 @@ class Repl:
             self.history.reload()
             self.next_default = last["content"]
         print(dim("removed the last exchange; your message is back in the prompt"))
+
+    def cmd_copy(self, arg):
+        """/copy: put the last reply on the clipboard as the Markdown the model wrote.
+
+        Args:
+            arg: The text after the command name. Must be empty.
+        """
+        if arg:
+            print(dim("usage: /copy"))
+            return
+        text = next((m["content"] for m in reversed(self.db.messages(self.chat_id))
+                     if m["role"] == "assistant" and m["content"]), None)
+        if text is None:
+            print(dim("no reply to copy yet"))
+            return
+        # Cleaned as on screen: an escape sequence could end a terminal's bracketed paste
+        # and run the rest of the text as commands.
+        text = safe(text)
+        try:
+            copy_text(text)
+        except ClipboardError as e:
+            print(red(f"! {safe(str(e))}"))
+            return
+        print(dim(f"copied the last reply ({len(text):,} chars)"))
 
     def _add_pending(self, a: Attachment):
         """Queue an attachment for the next message.

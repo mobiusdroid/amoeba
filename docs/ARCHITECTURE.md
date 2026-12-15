@@ -37,6 +37,7 @@ flowchart TD
         context["context.py<br/>stored chat → the prompt to send,<br/>fits it into the context window"]
         compaction["compaction.py<br/>summarizes older messages,<br/>suggests memories"]
         attachments["attachments.py<br/>files, PDFs, images → attachments"]
+        clipboard["clipboard.py<br/>text → the clipboard"]
     end
 
     subgraph io["Storage and the server"]
@@ -67,6 +68,7 @@ flowchart TD
     repl --> context
     repl --> compaction
     repl --> attachments
+    repl --> clipboard
     repl --> client
     repl --> db
     repl --> exporters
@@ -86,6 +88,7 @@ flowchart TD
     client <--> server
     db <--> sqlite
     attachments --> disk
+    clipboard --> disk
     exporters --> disk
     importers --> disk
 ```
@@ -98,6 +101,7 @@ flowchart TD
 | `context.py` | Turns a stored chat into the messages sent to the model: system prompt + memories + summary, then the recent messages. Estimates tokens and decides where the verbatim part starts. | `context.build`, `context.Estimator` |
 | `compaction.py` | Asks the model to summarize older messages, stores the summary, moves the start of what is sent forward, and queues memory suggestions. | `compaction.run`, `compaction.warm_cache` |
 | `attachments.py` | Loads files, PDFs (pypdf) and images (from disk, or the clipboard via wl-paste or xclip), deciding what a file is by its bytes. | `attachments.from_path`, `attachments.from_clipboard` |
+| `clipboard.py` | Puts text on the clipboard via wl-copy or xclip, for `/copy`. | `clipboard.copy_text` |
 | `client.py` | Talks to llama-server over HTTP (httpx): `/props` for the model's details, `/v1/chat/completions` streamed. Caps how much it reads. | `client.Client.stream_chat`, `client.Client.props` |
 | `db.py` | The SQLite database: schema and migrations, every read and write, full-text search, secure delete, backups. | `db.DB` |
 | `exporters.py` | Writes chats as amoeba's JSONL or as Markdown, and memories as JSON. Makes Markdown exports safe to open in any viewer. | `exporters.export_jsonl`, `exporters.export_markdown`, `exporters.export_memories` |
@@ -193,7 +197,9 @@ What happens when it goes wrong:
 `/title` and `/distill` ask the model about the chat without adding the question or its
 answer to the chat (`repl.Repl.ask_side_question`, which reuses the cached prompt); `/title`
 then stores the title, and `/distill` the memories you approve. `/retry` deletes the last reply and calls
-`repl.Repl.generate` again; `/undo` deletes the last exchange and puts your text back.
+`repl.Repl.generate` again; `/undo` deletes the last exchange and puts your text back. `/copy`
+(`repl.Repl.cmd_copy`) takes the last reply from the database, not from the screen, so it has
+no margin or wrapping; only `wrap.safe` is applied.
 
 ## What is sent: summary, gap and verbatim tail
 
@@ -433,6 +439,7 @@ erDiagram
 | Every reply reprocesses the whole prompt (slow) | Something changes the start of the prompt each turn: `context.build`, `context.system_text`, `context.chat_items`. Switching chats or a compaction also does this, once. | `test_context.py` |
 | An image is ignored | `context.chat_items` (`images_kept`), and `client.Client.vision`: the server needs `--mmproj`; `/info` shows it. | `test_context.py`, `test_client_hostile.py` |
 | A file won't attach, or attaches as the wrong type | `attachments.from_bytes`, `attachments.sniff_image`, `attachments.pdf_text`; `@path` handling in `repl.collect_inline`. | `test_attachments.py`, `test_inline_attach.py` |
+| `/copy` fails, or copies the wrong thing | `clipboard.copy_text` runs wl-copy or xclip; `repl.Repl.cmd_copy` picks the reply. | `test_copy.py` |
 | Compaction fails, never finishes or gives a bad summary | `compaction.run`, `compaction.parse`; the result is reported by `repl.Repl.report_background`. | `test_compaction.py`, `test_linear_parsing.py` |
 | A message hangs on "waiting for compaction" | `repl.Repl.wait_background` waits for the background thread; Ctrl+C cancels it. | `test_send_waits.py` |
 | A command fails with "/x failed: …" | The `cmd_` method for that command in `repl.py`; the error is caught in `repl.Repl.run`. | `test_repl_errors.py` |

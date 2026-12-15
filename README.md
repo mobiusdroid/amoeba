@@ -35,6 +35,7 @@ Note, at this time amoeba-chat has only been tested on Ubuntu 26.04.
 - Python 3.11+ and [uv](https://docs.astral.sh/uv/)
 - A running `llama-server`. For images, start it with a vision model and its `--mmproj` file.
 - Optional: `wl-clipboard` (Wayland) or `xclip` (X11) to paste images from the clipboard
+  and copy replies to it
 
 ## Installation
 
