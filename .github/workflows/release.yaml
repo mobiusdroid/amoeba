@@ -104,5 +104,5 @@ jobs:
           gh release create "$TAG" dist/* \
             --repo "$GITHUB_REPOSITORY" \
             --verify-tag \
-            --title "amoeba ${TAG#v}" \
+            --title "amoeba-chat ${TAG#v}" \
             --notes-file release-notes.md
