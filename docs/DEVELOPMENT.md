@@ -40,7 +40,7 @@ afterwards. To release, for example, 0.2.0:
 3. Git add, git commit, then tag and push:
 
    ```bash
-   git tag -a v0.2.0 -m "amoeba 0.2.0"
+   git tag -a v0.2.0 -m "amoeba-chat 0.2.0"
    git push origin main v0.2.0
    ```
 
